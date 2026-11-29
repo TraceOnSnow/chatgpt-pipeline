@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 
+SOURCES = ("chatgpt", "claude")
+
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -67,6 +69,11 @@ def verify(account_root, commit_path, *, retain=None):
     require(type(catalog.get("schema_version")) is int and catalog["schema_version"] == 1
             and catalog.get("account_key") == root.name,
             "Catalog identity/schema mismatch")
+    # ChatGPT catalogs carry no source field; any other source names itself and every package must agree.
+    source = catalog.get("source", "chatgpt")
+    require(source in SOURCES, "Unsupported catalog source")
+    if source == "claude":
+        from . import claude_ai
     require(isinstance(commit.get("objects"), list), "Invalid objects list")
     packages, contents = {}, {}
     for entry in commit["objects"]:
@@ -77,17 +84,23 @@ def verify(account_root, commit_path, *, retain=None):
                 and sha(body) == entry.get("sha256"), "Object byte checksum mismatch: " + name)
         package = loads(body)
         require(type(package.get("schema_version")) is int and package["schema_version"] == 1
-                and package.get("source") == "chatgpt"
+                and package.get("source") == source
                 and package.get("untrusted_data") is True, "Unsupported package")
         require(package.get("conversation_id") == Path(name).parent.name, "Conversation identity mismatch")
         raw = package["raw"]
         require(isinstance(raw, dict), "Invalid raw payload")
         require(sha(encoded(raw)) == package.get("raw_sha256") == Path(name).stem,
                 "Raw payload checksum mismatch")
-        require(mapping_hash(raw.get("mapping")) == package.get("content_sha256"),
-                "Mapping checksum mismatch")
-        require(raw.get("conversation_id", package["conversation_id"]) == package["conversation_id"],
-                "Raw conversation mismatch")
+        if source == "claude":
+            require(mapping_hash(claude_ai.content_basis(raw)) == package.get("content_sha256"),
+                    "Content checksum mismatch")
+            require(claude_ai.raw_identity(raw) == package["conversation_id"], "Raw conversation mismatch")
+            require(package.get("url") == claude_ai.URL_PREFIX + package["conversation_id"], "Unexpected source URL")
+        else:
+            require(mapping_hash(raw.get("mapping")) == package.get("content_sha256"),
+                    "Mapping checksum mismatch")
+            require(raw.get("conversation_id", package["conversation_id"]) == package["conversation_id"],
+                    "Raw conversation mismatch")
         contents[name] = package["content_sha256"]
         packages[name] = {"package": package if retain is None else retain(package), "byte_sha256": sha(body)}
     require(type(commit.get("object_count")) is int and len(packages) == commit["object_count"],

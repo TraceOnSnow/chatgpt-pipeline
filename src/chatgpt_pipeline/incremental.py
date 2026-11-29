@@ -153,15 +153,26 @@ def _verify_baseline_snapshot(root, source):
     return verified
 
 
-def load_baselines(account_root, *, workspace_state=None, baseline_catalogs=()):
+def load_baselines(account_root, *, workspace_state=None, baseline_catalogs=(), new_source=False):
     """Order-free processed baseline.
 
     Workspace mode: the union of primary messages queued by registered batches; the referenced
     snapshots only tell which message ids already existed (for unreadable-message counting).
     Explicit mode (--baseline-catalog): every message of every given catalog is treated as processed.
+    New-source mode (--new-source): an account never processed before; nothing is treated as processed,
+    and the workspace must have no registered batch for it.
     """
     root = Path(account_root).absolute()
     conversations, described, batches = {}, [], []
+    if new_source:
+        require(not baseline_catalogs, "--new-source excludes --baseline-catalog")
+        if workspace_state is not None:
+            queued, snapshots, registered = registered_baselines(workspace_state, root.name)
+            require(not any(queued.values()) and not snapshots
+                    and not any(b["account_snapshots"] or b["account_conversations_queued"] for b in registered),
+                    "Account already has registered batches; derive its baseline with --workspace")
+        described.append({"origin": "new_source", "treated_as_processed": "nothing"})
+        return conversations, described, batches
     if baseline_catalogs:
         for path in baseline_catalogs:
             data = Path(path).read_bytes()
@@ -344,7 +355,7 @@ def _bytes_reservation(size, max_tokens, floor=Decimal(0)):
 
 
 def plan(account_root, commit=None, *, workspace=None, baseline_catalogs=(), vault=None,
-         profile_path=None, since=None, keep_primary_ids=False):
+         profile_path=None, since=None, keep_primary_ids=False, new_source=False):
     root = Path(account_root).absolute()
     commit_path = Path(commit).absolute() if commit else latest_commit(root)
     profile = bulk.load_profile(profile_path) if profile_path else None
@@ -352,7 +363,7 @@ def plan(account_root, commit=None, *, workspace=None, baseline_catalogs=(), vau
     require(since is None or datetime.fromisoformat(since).tzinfo is not None, "--since needs an explicit timezone")
     workspace_state = _read_workspace(workspace) if workspace else None
     baseline, baseline_sources, batches = load_baselines(
-        root, workspace_state=workspace_state, baseline_catalogs=baseline_catalogs)
+        root, workspace_state=workspace_state, baseline_catalogs=baseline_catalogs, new_source=new_source)
     library, library_items, evidence = _library_index(vault) if vault else (None, None, {})
     pointer_before = sha((root / "catalog.json").read_bytes())
 
@@ -513,12 +524,15 @@ def plan(account_root, commit=None, *, workspace=None, baseline_catalogs=(), vau
                    "bodies_complete": verified["catalog"]["bodies_complete"],
                    "is_live_catalog": verified["catalog_sha256"] == pointer_before,
                    "normalization_version": VERSION},
-        "baseline": {"rule": ("Explicit --baseline-catalog: the whole catalog is treated as processed (every message "
+        "baseline": {"rule": ("Explicit --new-source: this account was never processed; every readable message "
+                              "is unprocessed." if new_source else
+                              "Explicit --baseline-catalog: the whole catalog is treated as processed (every message "
                               "on the current branch of each given snapshot, unioned)." if baseline_catalogs else
                               "A message is processed when its (id, role, text sha256) was queued as a primary "
                               "message by a registered batch job (input.json primary=true); messages before a date "
                               "bound, context-only messages and skipped conversations are not processed."),
-                     "treated_as_processed": "whole_catalog" if baseline_catalogs else "queued_primary_messages",
+                     "treated_as_processed": ("nothing" if new_source else "whole_catalog" if baseline_catalogs
+                                              else "queued_primary_messages"),
                      "library_coverage_rule": "User messages whose (id, role, text sha256) match Library evidence "
                                               "exactly are removed from primary and counted as covered_by_library; "
                                               "conversation-only references are hints and are not deducted.",
@@ -559,7 +573,7 @@ def plan(account_root, commit=None, *, workspace=None, baseline_catalogs=(), vau
 
 
 def prepare_batch(account_root, output, *, workspace=None, baseline_catalogs=(), vault=None,
-                  profile_path=None, since=None, commit=None):
+                  profile_path=None, since=None, commit=None, new_source=False):
     """Seal a selection batch over exactly the unprocessed messages the plan reports.
 
     Jobs are built like the 11-07 incremental intake: bulk.chunk_messages over the unprocessed
@@ -569,7 +583,7 @@ def prepare_batch(account_root, output, *, workspace=None, baseline_catalogs=(),
     output = bulk.runtime_path(output)
     require(not output.exists(), "Batch already exists; resume it instead")
     result = plan(account_root, commit, workspace=workspace, baseline_catalogs=baseline_catalogs, vault=vault,
-                  profile_path=profile_path, since=since, keep_primary_ids=True)
+                  profile_path=profile_path, since=since, keep_primary_ids=True, new_source=new_source)
     root = Path(account_root).absolute()
     commit_path = Path(commit).absolute() if commit else latest_commit(root)
     verified = verify(root, commit_path)
@@ -640,7 +654,8 @@ def prepare_batch(account_root, output, *, workspace=None, baseline_catalogs=(),
 
 
 BASELINE_LABELS = {"whole_catalog": "整份 catalog 视为已处理 (whole catalog, explicit --baseline-catalog)",
-                   "queued_primary_messages": "已登记批次实际排队的 primary 消息 (queued primary messages)"}
+                   "queued_primary_messages": "已登记批次实际排队的 primary 消息 (queued primary messages)",
+                   "nothing": "新来源，没有已处理消息 (nothing, explicit --new-source)"}
 
 
 def summary_text(result):

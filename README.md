@@ -39,6 +39,21 @@ setup 只创建项目内 `.venv` 并安装锁定依赖，不创建材料工作�
   --database runtime/index.sqlite3 --out runtime/selection-example
 ```
 
+### claude.ai 来源
+
+同一浏览器扩展（chatgpt-organizer 0.4.0 起）也导出 claude.ai 对话，账号目录与 ChatGPT 并列，上传 commit 格式相同。catalog 顶层带 `"source": "claude"`，包内 `raw` 是 claude.ai 原样的 `chat_messages`（父指针树）和 `current_leaf_message_uuid`；没有 `source` 字段的 catalog 按 ChatGPT 处理，包的来源必须与 catalog 一致。校验另外核对 `content_sha256` 覆盖 `chat_messages`、`raw.uuid` 与会话 ID、URL 必须是 `https://claude.ai/chat/<id>`。
+
+规范化沿用 `current-branch-v1` 的输出结构，后续计划、筛选、成稿、`archive-read` 不区分来源：从叶子沿父指针独立重建当前分支并与包内 `messages` 逐条比对，断链、分叉无指针、截断或未知块类型都标为 blocked。正文取 `text` 块，多块用空行相连；claude.ai 把长粘贴转成无文件名附件，这类 `extracted_content` 并入本人消息正文，有文件名的附件和图片只记引用。thinking、tool_use、tool_result 不进正文，只剩这些块的回复按 `reasoning`／`tool_call` 排除。输入指纹带 `source: claude`，与 ChatGPT 指纹不会相撞。
+
+新账号没有任何已处理批次时，增量计划和封批需要显式 `--new-source`（全部消息视为未处理）；工作区里已有该账号批次时拒绝，改用 `--workspace` 推导基线：
+
+```sh
+.venv/bin/python -m chatgpt_pipeline incremental-plan \
+  /absolute/path/to/exports/claude-account --new-source \
+  --workspace runtime/workbench --vault /absolute/path/to/vault \
+  --profile profiles/personal-memory-v1.json --out runtime/claude-example/plan.json
+```
+
 已有处理批次后，可用只读增量计划核对新会话和续聊，再决定是否授权新一轮筛选。它校验指定或最新的已发布 commit，与基线逐条比较消息（ID、角色、正文 SHA 都相同才算已处理），统计本人消息条数、字数和语音标记，列出工作区回执与 Library 来源登记，并按现有分块和预占公式估算调用数与费用上限。基线默认取 `--workspace` 中 imports 已登记的密封批次实际排队的消息（各 job `input.json` 里 `primary=true` 的条目）；按日期截断前的消息、只作上下文的消息和批次跳过的会话都不算已处理。显式传 `--baseline-catalog`（须与某个已发布 commit 逐字节一致）时，整份 catalog 视为已处理，输出会标注 `treated_as_processed=whole_catalog`。传 `--vault` 时，Library 证据里消息 ID、角色、正文 SHA 完全一致的本人消息从待处理中扣除并计为 `covered_by_library`；只登记了会话的旧来源仍只作提示。工作区数据库以 `mode=ro` 只读事务读取，存在 `state.sqlite3-journal` 时拒绝运行。不调用模型、不写工作区或笔记库，输出文件必须尚不存在：
 
 ```sh

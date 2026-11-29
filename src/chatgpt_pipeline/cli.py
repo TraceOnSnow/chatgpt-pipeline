@@ -24,6 +24,8 @@ def main():
     plan.add_argument("--workspace", type=Path, help="Workbench workspace: derive the baseline from registered batches")
     plan.add_argument("--baseline-catalog", type=Path, action="append", default=[],
                       help="Explicit processed catalog (must match a published commit); repeatable")
+    plan.add_argument("--new-source", action="store_true",
+                      help="Account never processed before (e.g. a new claude.ai account): empty baseline")
     plan.add_argument("--vault", type=Path, help="Markdown library root, read only for source registrations")
     plan.add_argument("--profile", type=Path, help="Selection profile used for request-size estimates")
     plan.add_argument("--since", help="Also count unprocessed user messages at or after this ISO time (with timezone)")
@@ -36,6 +38,7 @@ def main():
     prep.add_argument("--commit", type=Path)
     prep.add_argument("--workspace", type=Path)
     prep.add_argument("--baseline-catalog", type=Path, action="append", default=[])
+    prep.add_argument("--new-source", action="store_true")
     prep.add_argument("--vault", type=Path)
     prep.add_argument("--profile", type=Path, help="Selection profile, e.g. profiles/personal-memory-v1.json")
     prep.add_argument("--since")
@@ -183,14 +186,15 @@ def main():
         elif args.command == "incremental-plan":
             from .incremental import dumps, plan as incremental_plan, summary_text, write_private
             from .verify import require
-            require(args.workspace or args.baseline_catalog, "Pass --workspace to derive a baseline or --baseline-catalog")
+            require(args.workspace or args.baseline_catalog or args.new_source,
+                    "Pass --workspace to derive a baseline, --baseline-catalog, or --new-source")
             require(args.out is None or args.summary is None or args.out.resolve() != args.summary.resolve(),
                     "--out and --summary must be different files")
             for target in (args.out, args.summary):
                 require(target is None or not target.exists(), "Output exists; existing files are never replaced")
             result = incremental_plan(args.account_root, args.commit, workspace=args.workspace,
                                       baseline_catalogs=args.baseline_catalog, vault=args.vault,
-                                      profile_path=args.profile, since=args.since)
+                                      profile_path=args.profile, since=args.since, new_source=args.new_source)
             if args.out is None:
                 sys.stdout.buffer.write(dumps(result))
                 return
@@ -202,10 +206,12 @@ def main():
         elif args.command == "incremental-prepare":
             from .incremental import prepare_batch
             from .verify import require
-            require(args.workspace or args.baseline_catalog, "Pass --workspace to derive a baseline or --baseline-catalog")
+            require(args.workspace or args.baseline_catalog or args.new_source,
+                    "Pass --workspace to derive a baseline, --baseline-catalog, or --new-source")
             output = prepare_batch(args.account_root, args.out, workspace=args.workspace,
                                    baseline_catalogs=args.baseline_catalog, vault=args.vault,
-                                   profile_path=args.profile, since=args.since, commit=args.commit)
+                                   profile_path=args.profile, since=args.since, commit=args.commit,
+                                   new_source=args.new_source)
         elif args.command == "agent-tasks":
             from .agent_exec import tasks
             output = tasks(args.batch, args.out)

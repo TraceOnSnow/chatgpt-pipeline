@@ -5,6 +5,9 @@ VERSION = "current-branch-v1"
 
 
 def normalize(package):
+    if package.get("source") == "claude":
+        from .claude_ai import normalize as normalize_claude
+        return normalize_claude(package, VERSION)
     issues = []
     mapping = package["raw"].get("mapping")
     branch = []

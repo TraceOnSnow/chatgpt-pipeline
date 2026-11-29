@@ -618,7 +618,7 @@ def export(output, include_excerpts=True):
     cards = []
     for i, item in enumerate(kept, 1):
         source_url = item["url"] or ""
-        safe_url = source_url if source_url.startswith("https://chatgpt.com/c/") else ""
+        safe_url = source_url if source_url.startswith(("https://chatgpt.com/c/", "https://claude.ai/chat/")) else ""
         excerpts = ''.join(f'<p>{esc(r["role"])} · {esc(r["source_message_id"])}</p><pre>{esc(r.get("excerpt", ""))}</pre>'
                            for r in item["evidence"])
         cards.append(f'<article id="item-{i}"><h2>{esc(item["title"])}</h2><p>{esc(item["summary"])}</p>'
