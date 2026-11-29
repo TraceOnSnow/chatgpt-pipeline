@@ -129,3 +129,82 @@ class IncrementalPrepareTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+FAKE_CLI = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+log = Path(os.environ["HOME"]).parent / "calls.jsonl"
+args = sys.argv[1:]
+user = sys.stdin.read()
+with log.open("a") as handle:
+    handle.write(json.dumps({"args": args, "user": user, "env": sorted(os.environ), "cwd": os.getcwd()}) + "\n")
+mode = Path(__file__).with_suffix(".mode").read_text().strip()
+answer = {"disposition": "keep", "reason": "Personal experiment evidence.",
+          "items": [{"title": "An experiment", "summary": "The user compared hypotheses; outcome open.",
+                     "user_message_ids": ["m001"], "related_message_ids": []}]}
+text = {"fenced": "```json\n" + json.dumps(answer) + "\n```", "bad": "not json", "ok": json.dumps(answer)}[mode]
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": text,
+                  "usage": {"input_tokens": 10, "output_tokens": 5}, "total_cost_usd": 0.01, "session_id": "s"}))
+'''
+
+
+class CliExecutorTests(unittest.TestCase):
+    setUp = AgentExecutorTests.setUp
+
+    def cli(self, mode):
+        path = self.base / "bin/claude"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(FAKE_CLI)
+        path.chmod(0o755)
+        path.with_suffix(".mode").write_text(mode)
+        token = self.base / "token"
+        token.write_text("synthetic-token\n")
+        token.chmod(0o600)
+        return path, token
+
+    def test_stateless_call_records_through_validator(self):
+        cli, token = self.cli("fenced")
+        result = agent_exec.run_cli(self.output, cli, token, model="claude-test-model", workers=1, home=self._home())
+        self.assertEqual(result["failed"] + result["invalid"], 0, result)
+        self.assertGreaterEqual(result["recorded"], 2)  # screen, then the review it created
+        self.assertEqual(result["remaining_prepared"], 0)
+        calls = [json.loads(line) for line in (self.base / "calls.jsonl").read_text().splitlines()]
+        request = bulk.read(self.store / self.job / "request.json")
+        first = calls[0]
+        self.assertEqual(first["user"], request["messages"][1]["content"])
+        args = first["args"]
+        self.assertEqual(args[args.index("--system-prompt") + 1], request["messages"][0]["content"])
+        self.assertEqual(args[args.index("--tools") + 1], "")
+        for flag in ("-p", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"):
+            self.assertIn(flag, args)
+        self.assertEqual(set(first["env"]) - {"PWD", "SHLVL", "_", "LC_CTYPE"},
+                         {"HOME", "PATH", "CLAUDE_CODE_OAUTH_TOKEN", "LANG"})
+        self.assertNotIn(str(Path.cwd()), first["cwd"])
+        state = bulk.read(self.store / self.job / "state.json")
+        self.assertEqual(state["executor"], "claude-cli:claude-test-model")
+        meta = bulk.read(self.store / self.job / agent_exec.CLI_OUTPUT)
+        self.assertTrue(meta["unwrapped_code_fence"])
+        self.assertNotIn("synthetic-token", json.dumps(meta))
+        # A second run finds nothing to do and never records twice.
+        again = agent_exec.run_cli(self.output, cli, token, model="claude-test-model", workers=1, home=self._home())
+        self.assertEqual(again["recorded"], 0)
+
+    def test_invalid_answer_is_logged_and_job_stays_prepared(self):
+        cli, token = self.cli("bad")
+        result = agent_exec.run_cli(self.output, cli, token, model="claude-test-model", workers=1, home=self._home())
+        self.assertEqual((result["recorded"], result["invalid"]), (0, 1))
+        self.assertEqual(bulk.read(self.store / self.job / "state.json")["state"], "prepared")
+        logged = bulk.read(self.output / "cli-runs" / f"{self.job}.1.json")
+        self.assertEqual(logged["state"], "invalid")
+
+    def test_token_file_must_be_private(self):
+        cli, token = self.cli("ok")
+        token.chmod(0o644)
+        with self.assertRaisesRegex(ValueError, "chmod 600"):
+            agent_exec.run_cli(self.output, cli, token)
+
+    def _home(self):
+        home = self.base / "home"
+        home.mkdir(exist_ok=True)
+        return home

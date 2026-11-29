@@ -46,6 +46,14 @@ def main():
                                  help="Export unattempted jobs of a batch (screen, then reviews) for an agent executor")
     agent_tasks.add_argument("--batch", type=Path, required=True)
     agent_tasks.add_argument("--out", type=Path, required=True)
+    agent_cli = sub.add_parser("agent-run-cli",
+                               help="Run prepared jobs through stateless `claude -p` calls on a subscription token")
+    agent_cli.add_argument("--batch", type=Path, required=True)
+    agent_cli.add_argument("--cli", type=Path, required=True, help="Claude Code CLI executable")
+    agent_cli.add_argument("--token-file", type=Path, required=True, help="chmod-600 file from `claude setup-token`")
+    agent_cli.add_argument("--model", default="claude-opus-5-5")
+    agent_cli.add_argument("--workers", type=int, default=3)
+    agent_cli.add_argument("--limit", type=int, help="At most this many calls in total")
     agent_record = sub.add_parser("agent-record", help="Validate and save an agent answer for one batch job")
     agent_record.add_argument("--batch", type=Path, required=True)
     agent_record.add_argument("--job", required=True)
@@ -215,6 +223,10 @@ def main():
         elif args.command == "agent-tasks":
             from .agent_exec import tasks
             output = tasks(args.batch, args.out)
+        elif args.command == "agent-run-cli":
+            from .agent_exec import run_cli
+            output = run_cli(args.batch, args.cli, args.token_file, model=args.model, workers=args.workers,
+                             limit=args.limit)
         elif args.command == "agent-record":
             from .agent_exec import record
             output = record(args.batch, args.job, args.response, args.executor, check_only=args.check)
