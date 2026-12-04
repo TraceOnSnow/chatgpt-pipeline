@@ -1,5 +1,6 @@
 """Synthetic-only tests: agent executor for sealed jobs and the incremental batch preparation."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -203,6 +204,25 @@ class CliExecutorTests(unittest.TestCase):
         token.chmod(0o644)
         with self.assertRaisesRegex(ValueError, "chmod 600"):
             agent_exec.run_cli(self.output, cli, token)
+
+    def test_cli_directory_uses_newest_executable_version(self):
+        versions = self.base / "ccd-cli"
+        versions.mkdir()
+        with self.assertRaisesRegex(ValueError, "No executable CLI"):
+            agent_exec.resolve_cli(versions)
+        old, new, partial = versions / "2.1.1-aaa", versions / "2.1.2-bbb", versions / "2.1.3-ccc.zst.part"
+        for index, path in enumerate((old, new, partial)):
+            path.write_text("#!/bin/sh\n")
+            os.utime(path, (1000 + index, 1000 + index))
+        old.chmod(0o755)
+        new.chmod(0o755)
+        self.assertEqual(agent_exec.resolve_cli(versions), new)  # the newer download is not executable yet
+        self.assertEqual(agent_exec.resolve_cli(old), old)
+        with self.assertRaisesRegex(ValueError, "not an executable"):
+            agent_exec.resolve_cli(partial)
+        cli, token = self.cli("fenced")
+        result = agent_exec.run_cli(self.output, cli.parent, token, model="claude-test-model", workers=1, home=self._home())
+        self.assertEqual(result["cli_path"], str(cli))
 
     def _home(self):
         home = self.base / "home"

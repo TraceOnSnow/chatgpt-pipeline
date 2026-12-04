@@ -150,6 +150,21 @@ def _call(cli, model, token, home, system, user):
     return envelope
 
 
+def resolve_cli(path):
+    """An executable file as given, or the newest executable file in a directory of CLI versions.
+
+    The desktop app keeps each Claude Code CLI under a version-named file and removes old ones,
+    so pointing at the directory survives updates. Partial downloads are never executable.
+    """
+    path = Path(path)
+    if path.is_dir():
+        found = [item for item in path.iterdir() if item.is_file() and os.access(item, os.X_OK)]
+        require(found, "No executable CLI in directory")
+        path = max(found, key=lambda item: (item.stat().st_mtime, item.name))
+    require(path.is_file() and os.access(path, os.X_OK), "CLI is not an executable file")
+    return path
+
+
 def _log(output, job_id, record):
     folder = Path(output) / "cli-runs"
     folder.mkdir(exist_ok=True, mode=0o700)
@@ -166,8 +181,7 @@ def run_cli(output, cli, token_file, model="claude-opus-5-5", workers=3, limit=N
     """
     require(1 <= workers <= 4, "Worker bound exceeded")
     require(re.fullmatch(r"claude-[a-z0-9-]{1,60}", model) is not None, "Unexpected model name")
-    cli = Path(cli)
-    require(cli.is_file() and os.access(cli, os.X_OK), "CLI is not an executable file")
+    cli = resolve_cli(cli)
     token = _token(token_file)
     output, manifest, store = bulk.batch(output)
     executor = f"claude-cli:{model}"
@@ -230,6 +244,6 @@ def run_cli(output, cli, token_file, model="claude-opus-5-5", workers=3, limit=N
         if owned:
             shutil.rmtree(home, ignore_errors=True)
     progress = bulk.export(output)
-    return {**totals, "remaining_prepared": len(_pending(output)), "executor": executor,
+    return {**totals, "remaining_prepared": len(_pending(output)), "executor": executor, "cli_path": str(cli),
             "progress": {k: progress.get(k) for k in ("states", "kept_items", "kept_conversations", "pending_chunks",
                                                       "finished", "agent_executed_jobs")}}

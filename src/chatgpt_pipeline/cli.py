@@ -49,7 +49,7 @@ def main():
     agent_cli = sub.add_parser("agent-run-cli",
                                help="Run prepared jobs through stateless `claude -p` calls on a subscription token")
     agent_cli.add_argument("--batch", type=Path, required=True)
-    agent_cli.add_argument("--cli", type=Path, required=True, help="Claude Code CLI executable")
+    agent_cli.add_argument("--cli", type=Path, required=True, help="Claude Code CLI executable, or a directory of versions (newest executable is used)")
     agent_cli.add_argument("--token-file", type=Path, required=True, help="chmod-600 file from `claude setup-token`")
     agent_cli.add_argument("--model", default="claude-opus-5-5")
     agent_cli.add_argument("--workers", type=int, default=3)
