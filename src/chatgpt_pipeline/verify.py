@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import re
 
-SOURCES = ("chatgpt", "claude")
+SOURCES = ("chatgpt", "claude", "claude-code")
 
 
 def sha(data):
@@ -74,6 +74,8 @@ def verify(account_root, commit_path, *, retain=None):
     require(source in SOURCES, "Unsupported catalog source")
     if source == "claude":
         from . import claude_ai
+    elif source == "claude-code":
+        from . import claude_code_snapshot
     require(isinstance(commit.get("objects"), list), "Invalid objects list")
     packages, contents = {}, {}
     for entry in commit["objects"]:
@@ -96,6 +98,11 @@ def verify(account_root, commit_path, *, retain=None):
                     "Content checksum mismatch")
             require(claude_ai.raw_identity(raw) == package["conversation_id"], "Raw conversation mismatch")
             require(package.get("url") == claude_ai.URL_PREFIX + package["conversation_id"], "Unexpected source URL")
+        elif source == "claude-code":
+            require(mapping_hash(claude_code_snapshot.content_basis(raw)) == package.get("content_sha256"),
+                    "Content checksum mismatch")
+            require(claude_code_snapshot.raw_identity(raw) == package["conversation_id"], "Raw conversation mismatch")
+            require(package.get("url") is None, "Unexpected source URL")
         else:
             require(mapping_hash(raw.get("mapping")) == package.get("content_sha256"),
                     "Mapping checksum mismatch")

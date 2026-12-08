@@ -8,6 +8,9 @@ def normalize(package):
     if package.get("source") == "claude":
         from .claude_ai import normalize as normalize_claude
         return normalize_claude(package, VERSION)
+    if package.get("source") == "claude-code":
+        from .claude_code_snapshot import normalize as normalize_claude_code
+        return normalize_claude_code(package, VERSION)
     issues = []
     mapping = package["raw"].get("mapping")
     branch = []

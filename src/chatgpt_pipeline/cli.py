@@ -1,4 +1,5 @@
 """Offline indexing and separate, explicitly bounded model experiments."""
+from collections import Counter
 import argparse
 import json
 from pathlib import Path
@@ -175,6 +176,19 @@ def main():
                              help="Add the deterministic dictation_candidate flag (rule constants in claude_code.py)")
     claude_code.add_argument("--uncovered-dictation", type=Path,
                              help="Also write a new JSON list of dictation candidates with no applied library write")
+    cc_snap = sub.add_parser("claude-code-snapshot",
+                             help="Read-only on the logs: write a verifiable, secret-redacted upload commit of the "
+                                  "user's own Claude Code messages under runtime/; no model, Vault or workbench writes")
+    cc_snap.add_argument("--dir", type=Path, default=Path("/home/trace/.claude/projects/-home-trace-projects"),
+                         help="Project session directory; only its top-level *.jsonl files are read")
+    cc_snap.add_argument("--out-root", type=Path, required=True,
+                         help="Directory under runtime/; the account directory <out-root>/<account key> is created")
+    cc_snap.add_argument("--until", help="Exclusive ISO 8601 time with offset; later records are left out")
+    cc_snap.add_argument("--session", action="append", default=[],
+                         help="Limit the catalog to this session id (repeatable); listing_complete becomes false")
+    cc_check = sub.add_parser("claude-code-check-origin",
+                              help="Read-only: confirm the live logs still start with the bytes a snapshot read")
+    cc_check.add_argument("account_root", type=Path)
     args = parser.parse_args()
     if args.command == "paths":
         root = args.data_root.expanduser().resolve()
@@ -337,6 +351,15 @@ def main():
             output = extract_claude_code(args.dir, args.out, args.format, args.since, args.until,
                                          args.segments, not args.no_context, args.library_writes,
                                          args.dictation, args.uncovered_dictation)
+        elif args.command == "claude-code-snapshot":
+            from .claude_code_snapshot import parse_until, snapshot
+            output = snapshot(args.dir, args.out_root, until=parse_until(args.until),
+                              sessions_filter=args.session or None)
+        elif args.command == "claude-code-check-origin":
+            from .claude_code_snapshot import check_origin, read_catalog
+            states = check_origin(read_catalog(args.account_root))
+            output = {"files": len(states), "states": dict(Counter(s["state"] for s in states)),
+                      "not_unchanged": [s for s in states if s["state"] != "unchanged"]}
         elif args.command == "workbench-serve":
             from .workbench import serve
             serve(args.workspace, args.port, args.key_file, args.call, args.vault, not args.no_resume)
