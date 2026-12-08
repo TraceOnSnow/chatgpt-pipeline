@@ -82,6 +82,9 @@ _NON_HUMAN_PREFIXES = (
     ("<local-command-", "local_command"),
     ("<command-name>", "local_command"),
     ("[Request interrupted", "interrupt"),
+    ("<bash-stdout>", "bash_output"),
+    ("<bash-stderr>", "bash_output"),
+    ("<bash-input>", "bash_input"),
 )
 
 

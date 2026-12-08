@@ -82,6 +82,13 @@ def session_one():
         human("h6", "i1", "<command-message>compact</command-message>\n<command-name>/compact</command-name>", 13),
         human("h7", "h6", [{"type": "image", "source": {"type": "base64", "data": "AAAA"}}], 14),
         assistant("a6", "h7", 15, text="看到了截图。"),
+        user("n2", "a6", "<task-notification>background job done</task-notification>", 16,
+             origin={"kind": "task-notification"}, turnOrigin="task_notification"),
+        assistant("a7", "n2", 17, text="后台任务完成了（这是回复通知，不是回复本人）。"),
+        human("h8", "a7", [{"type": "text", "text": "前半句<system-reminder>mid injection</system-reminder>后半句"}], 18),
+        human("b1", "h8", "<bash-input>env</bash-input>", 19),
+        human("b2", "b1", "<bash-stdout>HOME=/x\nSECRET_THING=1</bash-stdout><bash-stderr></bash-stderr>", 19),
+        assistant("a8", "b2", 20, text="这是最后一轮还没结束时的回复。"),
         {"type": "last-prompt", "lastPrompt": "copy of a human prompt that must not be read", "sessionId": S1},
         assistant("s1", "h7", 15, text="sidechain text", isSidechain=True),
     ]
@@ -161,14 +168,23 @@ class RedactTest(unittest.TestCase):
         samples = ["用 password manager 管理", "commit 0d75988 与 sha " + "ab12" * 16,
                    "会话 00000000-0000-4000-8000-00000000000a", "路径 /home/user/projects/Some_Long_Module_Name2.py",
                    "token=get_token(config)", "sk-ant- 开头的密钥要排除", "API_KEY=${API_KEY}",
-                   "密码：\n   `sudo systemctl restart x`", "cacheCreationEphemeral1hInputTokens: 12"]
+                   "密码：\n   `sudo systemctl restart x`", "cacheCreationEphemeral1hInputTokens: 12",
+                   "the password is used for login", "密码是多少", "这个token数量大概是 128000",
+                   "pwd /home/user2/projects", "https://github.com/example/repo-name/pull/12"]
         for sample in samples:
             with self.subTest(sample=sample):
                 self.assertEqual(redact.redact(sample), (sample, {}))
 
-    def test_idempotent(self):
-        once, _ = redact.redact("k " + FAKE_ANTHROPIC)
-        self.assertEqual(redact.redact(once), (once, {}))
+    def test_idempotent_for_every_rule(self):
+        samples = [FAKE_ANTHROPIC, FAKE_OAUTH_CODE, "postgres://admin:" + "Hunter2pass" + "@db.local/x",
+                   "Bearer " + "Ab3De6Gh9Jk2Mn5Pq8", "密码是 Hx7kQ2pZ", "the password is " + "Tr0ub4dor9.",
+                   "SG." + "abcdefghijklmnopqrstuv" + "." + "ABCDEFGHIJKLMNOPQRSTUV12",
+                   "aws " + "wJalrXUtnFEMI/K7MDENG/bPxRfiCY" + "EXAMPLEKEY", "id " + "aB3dE5gH7jK9mN1pQ3sT5vW7yZ9bC1dF"]
+        for sample in samples:
+            with self.subTest(sample=sample[:12]):
+                once, found = redact.redact(sample)
+                self.assertTrue(found)
+                self.assertEqual(redact.redact(once), (once, {}))
 
 
 class SnapshotTest(unittest.TestCase):
@@ -191,7 +207,9 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(normalized["state"], "ready", normalized["issues"])
         by_id = {m["id"]: m for m in normalized["messages"]}
         analysis_ids = [m["id"] for m in normalized["analysis_messages"]]
-        self.assertEqual(analysis_ids, ["h1", "q1", "a3", "a4", "h3", "a5", "h5", "a6"])
+        # a6 answers h7, not the task notification after it; a7 is dropped; a8 closes no turn yet.
+        self.assertEqual(analysis_ids, ["h1", "q1", "a3", "a4", "h3", "a5", "h5", "a6", "h8"])
+        self.assertEqual(by_id["h8"]["text"], "前半句后半句")
         self.assertEqual(by_id["h1"]["text"], "我今天面试被问到了一致性哈希，答得不好")
         self.assertEqual(by_id["h2"]["exclusion"], "button_reply")
         self.assertEqual(by_id["h4"]["exclusion"], "secret_only")
@@ -206,13 +224,14 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(by_id["a3"]["metadata"]["truncated_from_chars"], len("最终回复：") + 1200)
         # Nothing from tool results, notifications, peers, skills, summaries, sidechains or subagents.
         everything = json.dumps(package, ensure_ascii=False)
-        for leaked in ("file list", "agent finished", "peer says", "Skill body", "本人说过要记下面试",
+        for leaked in ("file list", "agent finished", "peer says", "mid injection", "SECRET_THING", "最后一轮",
+                       "回复通知", "Skill body", "本人说过要记下面试",
                        "sidechain text", "subagent prompt", "copy of a human prompt", "private reasoning",
                        "injected context", "half written line", FAKE_ANTHROPIC, FAKE_OAUTH_CODE):
             self.assertNotIn(leaked, everything)
         self.assertEqual(package["raw"]["excluded_user_records"],
-                         {"compact_summary": 1, "interrupt": 1, "meta_or_skill_injection": 1, "peer": 1,
-                          "task_notification": 1, "tool_result": 1})
+                         {"bash_input": 1, "bash_output": 1, "compact_summary": 1, "interrupt": 1,
+                          "meta_or_skill_injection": 1, "peer": 1, "task_notification": 2, "tool_result": 1})
         self.assertEqual(by_id["h3"]["metadata"]["redactions"], {"anthropic_key": 1})
         self.assertEqual(catalog["snapshot"]["files"][0]["name"], S1 + ".jsonl")
 
@@ -221,7 +240,7 @@ class SnapshotTest(unittest.TestCase):
         first = [m["id"] for m in normalize(package_for(root, S1)[0])["messages"]]
         second = [m["id"] for m in normalize(package_for(root, S2)[0])["messages"]]
         self.assertIn("h1", first)
-        self.assertEqual(second, ["k1", "k2"])
+        self.assertEqual(second, ["k1"])  # k2 answers a turn that is still open
 
     def test_snapshot_is_reproducible_and_plan_reads_it_like_any_source(self):
         first = self.fixture.build()
@@ -230,7 +249,7 @@ class SnapshotTest(unittest.TestCase):
         root = first["account_root"]
         result = plan(root, new_source=True, profile_path=None)
         self.assertEqual(result["counts"]["new_conversations"], 2)
-        self.assertEqual(result["counts"]["unprocessed_user_messages"], 5)
+        self.assertEqual(result["counts"]["unprocessed_user_messages"], 6)
         self.assertEqual(result["gaps"], [])
         self.assertTrue(all(row["estimate"]["screen_calls"] >= 1 for row in result["conversations"]))
         # The request the screening stage would build carries no redacted secret and no tool output.
@@ -277,6 +296,18 @@ class SnapshotTest(unittest.TestCase):
         path.write_text(path.read_text(encoding="utf-8").replace("游戏公司", "别的公司"), encoding="utf-8")
         states = {s["file"]: s["state"] for s in snap.check_origin(catalog)}
         self.assertEqual(states[f"{S2}.jsonl"], "changed")
+
+    def test_untrusted_session_ids_never_become_paths(self):
+        write_session(self.fixture.logs, "evil", [human("e1", None, "我今天写了一点东西", 1, session="../evil"),
+                                                   human("e2", "e1", "再来一句", 2, session="../evil")])
+        summary = self.fixture.build()
+        self.assertEqual(summary["invalid_session_ids"], 2)
+        self.assertFalse((Path(summary["account_root"]) / "evil").exists())
+        self.assertEqual(summary["sessions"], 2)
+
+    def test_until_accepts_a_shanghai_day(self):
+        self.assertEqual(snap.parse_until("2026-01-01"), datetime(2026, 1, 1, 16, tzinfo=timezone.utc))
+        self.assertEqual(snap.parse_until("2026-01-01T08:00:00+08:00"), datetime(2026, 1, 1, tzinfo=timezone.utc))
 
     def test_snapshot_refuses_paths_outside_runtime(self):
         with self.assertRaises(ValueError):

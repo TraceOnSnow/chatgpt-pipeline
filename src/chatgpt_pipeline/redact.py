@@ -11,7 +11,7 @@ from collections import Counter
 import math
 import re
 
-RULES_VERSION = "secret-rules-v1"
+RULES_VERSION = "secret-rules-v2"
 MARK = "[REDACTED:{}]"
 _MARK = re.compile(r"\[REDACTED:[a-z0-9_]+\]")
 
@@ -30,13 +30,14 @@ PATTERNS = [
     ("github_token", r"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"),
     ("gitlab_token", r"glpat-[A-Za-z0-9_\-]{20,}"),
     ("aws_access_key_id", r"(?<![A-Z0-9])(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16}(?![A-Z0-9])"),
-    ("slack_token", r"xox[abposr]-[A-Za-z0-9\-]{10,}"),
+    ("slack_token", r"(?:xox[abposr]|xapp)-[A-Za-z0-9\-]{10,}"),
+    ("sendgrid_key", r"SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}"),
     ("stripe_key", r"(?<![A-Za-z0-9])[rs]k_(?:live|test)_[A-Za-z0-9]{16,}"),
     ("huggingface_token", r"(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}"),
     ("npm_token", r"(?<![A-Za-z0-9])npm_[A-Za-z0-9]{30,}"),
     ("jwt", r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"),
     ("telegram_bot_token", r"(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{33}(?![A-Za-z0-9_\-])"),
-    ("url_credentials", r"(?<=://)[^\s/:@]{1,64}:[^\s/@]{3,128}(?=@)"),
+    ("url_credentials", r"(?<=://)(?!\[REDACTED:)[^\s/:@]{1,64}:[^\s/]{3,128}?(?=@[A-Za-z0-9.\-]+(?:[:/?#\s]|$))"),
     ("bearer_token", r"(?i)(?<=bearer )[A-Za-z0-9_\-.=+/]{16,}"),
 ]
 _COMPILED = [(rule, re.compile(pattern)) for rule, pattern in PATTERNS]
@@ -44,17 +45,24 @@ _COMPILED = [(rule, re.compile(pattern)) for rule, pattern in PATTERNS]
 # Keyword-gated values: ``password: x``, ``API_KEY=x``, ``密码是 x``. Passwords may be short and plain.
 PASSWORD_WORDS = r"password|passwd|pwd|passphrase|密码|口令"
 KEY_WORDS = (r"api[_\- ]?key|apikey|secret[_\- ]?key|client[_\- ]?secret|secret|access[_\- ]?token|"
-             r"refresh[_\- ]?token|auth[_\- ]?token|token|access[_\- ]?key|private[_\- ]?key|密钥|令牌|秘钥")
+             r"refresh[_\- ]?token|auth[_\- ]?token|token|access[_\- ]?key|private[_\- ]?key|credentials?|"
+             r"cookie|sessdata|bili_jct|密钥|令牌|秘钥|凭据|凭证")
+# Separators: explicit (``:``, ``=``, ``是``), loose (spaces, "is"/"was"), or none right after a CJK keyword.
 _ASSIGNMENT = re.compile(
     r"(?i)(?P<word>" + PASSWORD_WORDS + "|" + KEY_WORDS + r")[\"']?"
-    r"(?P<sep>[ \t]*(?:[:=：]|是|为|=>)[ \t]*|[ \t]+)[\"'`]?(?P<value>[!-~]{6,200}?)(?=[\"'`]?(?:[\s，。,;；)）]|$))")
+    r"(?P<sep>[ \t]*(?:[:=：]|=>|是|为)[ \t]*|[ \t]+(?:(?:is|was)[ \t]*:?[ \t]*)?|(?<=[码令钥牌据证]))"
+    r"[\"'`]?(?P<value>[!-~]{4,200}?)"
+    r"(?=[\"'`]?[.,;:!?]*(?:[\s，。,;；)）！？、：》」]|$))")
 PLACEHOLDER = re.compile(r"(?i)^(?:x+|\*+|\.{3,}|<[^>]*>|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|%[A-Za-z_]+%|"
                          r"your[_\-]?.*|example.*|placeholder|changeme|none|null|true|false|redacted.*|"
                          r"\[REDACTED:[a-z0-9_]+\].*|os\.environ.*|process\.env.*|getenv.*|env\[.*)$")
 
 # Unprefixed high-entropy tokens (detect-secrets style), restricted to mixed-case alphanumerics so
-# paths, hex digests, UUIDs and ordinary identifiers are not touched.
+# paths, hex digests, UUIDs and ordinary identifiers are not touched. Bare 32-hex keys without a
+# keyword are a known gap: they cannot be told apart from digests.
 _TOKEN = re.compile(r"(?<![A-Za-z0-9_\-+=])[A-Za-z0-9_\-+=]{32,}(?![A-Za-z0-9_\-+=])")
+# Base64 with slashes (e.g. AWS secret access keys): longer, and every slash-separated piece must look random.
+_SLASH_TOKEN = re.compile(r"(?<![A-Za-z0-9_\-+=/])[A-Za-z0-9_\-+=/]{40,}(?![A-Za-z0-9_\-+=/])")
 HIGH_ENTROPY_BITS = 4.0
 _HEX_OR_UUID = re.compile(r"^[0-9a-fA-F\-]+$")
 
@@ -77,13 +85,17 @@ def _high_entropy(token):
     return entropy(token) >= HIGH_ENTROPY_BITS
 
 
-def _value_is_secret(word, value, loose=False):
+def _value_is_secret(word, value, sep):
     value = value.strip("\"'`")
-    if loose and not (len(value) >= 8 and re.search(r"[0-9]", value) and re.search(r"[A-Za-z]", value)):
-        return False  # prose such as "password manager" or "token 2048"
-    if PLACEHOLDER.match(value) or _MARK.search(value):
-        return False
-    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*\(.*", value) or value.endswith(("(", ".")):
+    if not sep:  # glued to a CJK keyword: 密码abc12345
+        if not (len(value) >= 6 and re.search(r"[0-9]", value)):
+            return False
+    elif not re.search(r"[:=：>是为]", sep):  # loose: "password manager", "token 2048", "the password is used"
+        if not (len(value) >= 8 and re.search(r"[0-9]", value) and re.search(r"[A-Za-z]", value)):
+            return False
+    if PLACEHOLDER.match(value) or _MARK.search(value) or re.fullmatch(r"[~.]{0,2}/[\w./\-]*", value):
+        return False  # placeholders and file paths (``pwd /home/user2``)
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*\(.*", value) or value.endswith("("):
         return False  # code such as token=get_token(...)
     if re.fullmatch(PASSWORD_WORDS, word, re.I):
         return len(set(value)) >= 3
@@ -101,7 +113,7 @@ def redact(text):
             found[rule] += count
 
     def assignment(match):
-        if not _value_is_secret(match.group("word"), match.group("value"), not match.group("sep").strip()):
+        if not _value_is_secret(match.group("word"), match.group("value"), match.group("sep")):
             return match.group(0)
         found["keyword_assignment"] += 1
         start = match.start("value") - match.start(0)
@@ -118,7 +130,23 @@ def redact(text):
         return MARK.format("high_entropy_token")
 
     text = _TOKEN.sub(token, text)
+
+    def slashed(match):
+        pieces = [p for p in match.group(0).split("/") if p]
+        whole = match.group(0).replace("/", "")
+        if "/" not in match.group(0) or not _high_entropy(whole) or any(
+                len(p) >= 4 and not _random_piece(p) for p in pieces):
+            return match.group(0)
+        found["high_entropy_token"] += 1
+        return MARK.format("high_entropy_token")
+
+    text = _SLASH_TOKEN.sub(slashed, text)
     return text, found
+
+
+def _random_piece(piece):
+    runs = re.findall(r"[a-z]+", piece)
+    return not runs or sum(map(len, runs)) / len(runs) < 3
 
 
 def scan(text):

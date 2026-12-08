@@ -32,6 +32,10 @@ KINDS = ("human", "queued", "assistant")
 ASSISTANT_CHARS = 800
 MESSAGE_CHARS = 20000
 DEFAULT_PROJECT = Path("/home/trace/.claude/projects/-home-trace-projects")
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,100}")
+_REMINDER_SPAN = re.compile(r"<system-reminder>.*?</system-reminder>", re.S)
+# Excluded user records after which the agent answers someone else (a background task or another session).
+FREEZING = {"task_notification", "peer", "host_synthetic_or_agent_start", "non_human_origin", "host_injected"}
 
 
 def account_key(project_dir):
@@ -62,15 +66,18 @@ class _FileScan:
         self.titles = {}
         self.sessions = Counter()
         self.turn_assistant = None
+        self.turn_frozen = False
         self.turn_labels = None
         self.digest = hashlib.sha256()
         self.malformed = 0
         self.lines = 0
 
-    def _emit_turn(self):
-        if self.turn_assistant is not None:
+    def _close_turn(self, emit):
+        """A later human message closes a turn; only then is its reply final, so snapshots stay stable."""
+        if emit and self.turn_assistant is not None:
             self.records.append(self.turn_assistant)
         self.turn_assistant = None
+        self.turn_frozen = False
 
     def _source(self, number, line):
         return {"file": self.path.name, "line": number, "line_sha256": hashlib.sha256(line).hexdigest()}
@@ -88,7 +95,7 @@ class _FileScan:
                 number += 1
                 self.lines = number
                 self._line(number, line)
-        self._emit_turn()
+        self._close_turn(emit=False)  # a turn still open at the read limit gets its reply next time
         return self
 
     def _line(self, number, line):
@@ -121,9 +128,13 @@ class _FileScan:
             reason, _ = claude_code._classify_user(record)
             if reason:
                 self.excluded.setdefault(session, Counter())[reason] += 1
+                if reason in FREEZING and record.get("turnOrigin") not in (None, "human"):
+                    # It started a turn of its own: later replies answer a notification or peer, not the user.
+                    self.turn_frozen = True
                 return
             self._human(number, line, record, moment, "human")
         elif kind == "attachment" and claude_code._queued_human(record):
+            # Queued notifications are folded into the running turn, so they do not freeze it.
             self._human(number, line, record, moment, "queued")
 
     def _assistant(self, number, line, record, moment):
@@ -142,7 +153,7 @@ class _FileScan:
                                     if isinstance(a, dict) and isinstance(a.get("label"), str) and a["label"].strip()]
         text = "\n\n".join(b["text"] for b in blocks if b.get("type") == "text"
                            and isinstance(b.get("text"), str) and b["text"].strip()).strip()
-        if not text or not isinstance(record.get("uuid"), str):
+        if not text or not isinstance(record.get("uuid"), str) or self.turn_frozen:
             return
         text, found = redact.redact(text)
         text, original = _cap(text, ASSISTANT_CHARS, "助手回复较长")
@@ -150,7 +161,8 @@ class _FileScan:
             "uuid": record["uuid"], "parent_uuid": record.get("parentUuid"), "session_id": record.get("sessionId"),
             "kind": "assistant", "timestamp": _iso(moment), "source": self._source(number, line), "text": text,
             "truncated_from_chars": original, "redactions": dict(sorted(found.items())),
-            "slash_command": None, "has_image": False, "is_button_reply": False, "client_platform": None}
+            "slash_command": None, "has_image": False, "paste_chars": 0, "is_button_reply": False,
+            "client_platform": None}
 
     def _human(self, number, line, record, moment, kind):
         session = record.get("sessionId")
@@ -174,10 +186,16 @@ class _FileScan:
         if self.cutoff is not None and moment >= self.cutoff:
             return
         text, _spans, slash = claude_code.clean_text(raw)
+        text = _REMINDER_SPAN.sub("", text).strip()  # reminders injected inside the text, not only at the ends
+        if kind == "queued":
+            reason = next((r for prefix, r in claude_code._NON_HUMAN_PREFIXES if text.startswith(prefix)), None)
+            if reason:
+                self.excluded.setdefault(session, Counter())[reason] += 1
+                return
         labels = self.turn_labels
         if kind == "human":
             # A new human turn closes the previous one: its last assistant text is the context reply.
-            self._emit_turn()
+            self._close_turn(emit=True)
             self.turn_labels = None
         text, found = redact.redact(text)
         text, original = _cap(text, MESSAGE_CHARS, "本人消息较长")
@@ -186,6 +204,7 @@ class _FileScan:
             "timestamp": _iso(moment), "source": self._source(number, line), "text": text,
             "truncated_from_chars": original, "redactions": dict(sorted(found.items())),
             "slash_command": slash, "has_image": image,
+            "paste_chars": sum(span["end"] - span["start"] for span in claude_code.paste_spans(text)),
             "is_button_reply": bool(labels) and bool(text) and claude_code._norm_label(text) in labels,
             "client_platform": record.get("clientPlatform") if isinstance(record.get("clientPlatform"), str) else None})
 
@@ -220,6 +239,9 @@ def scan(project_dir, *, cutoff=None, sizes=None):
             if session == path.stem:
                 excluded.setdefault(session, Counter()).update(counts)
         for record in scanned.records:
+            if not (isinstance(record["session_id"], str) and SESSION_ID.fullmatch(record["session_id"])):
+                totals["invalid_session_id"] += 1  # it names a snapshot path; never trust it unchecked
+                continue
             native = record["session_id"] == path.stem
             copies.setdefault(record["uuid"], []).append((native, record))
     sessions = {}
@@ -241,11 +263,11 @@ def scan(project_dir, *, cutoff=None, sizes=None):
     result = {}
     for session, records in sessions.items():
         if not any(r["kind"] != "assistant" for r in records):
-            totals["sessions_without_user_messages"] += 1
             continue
         records.sort(key=lambda r: (r["timestamp"], r["source"]["file"], r["source"]["line"]))
         result[session] = {"records": records, "first": first_seen.get(session),
                            "title": titles.get(session), "excluded": dict(sorted(excluded.get(session, {}).items()))}
+    totals["sessions_without_user_messages"] = len(set(first_seen) - set(result))
     return result, files, totals
 
 
@@ -255,6 +277,7 @@ def messages_from_records(records):
              "created": r["timestamp"], "content": r["text"],
              "metadata": {"kind": r["kind"], "slash_command": r["slash_command"], "has_image": r["has_image"],
                           "is_button_reply": r["is_button_reply"], "client_platform": r["client_platform"],
+                          "paste_chars": r["paste_chars"],
                           "redactions": r["redactions"], "truncated_from_chars": r["truncated_from_chars"]}}
             for r in records]
 
@@ -353,7 +376,7 @@ def snapshot(project_dir=DEFAULT_PROJECT, out_root=None, *, until=None, sessions
             "assistant_context_messages": counts["assistant"], "redacted_messages": counts["redacted_messages"],
             "redactions": {k.split(":", 1)[1]: v for k, v in sorted(counts.items()) if k.startswith("redaction:")},
             "copies_merged": totals["copies_merged"], "uuids_in_several_sessions": totals["uuids_in_several_sessions"],
-            "fork_copies_dropped": totals["fork_copies_dropped"],
+            "fork_copies_dropped": totals["fork_copies_dropped"], "invalid_session_ids": totals["invalid_session_id"],
             "sessions_without_user_messages": totals["sessions_without_user_messages"],
             "malformed_lines": totals["malformed_lines"], "model_calls": 0}
 
@@ -389,7 +412,7 @@ def _complete_prefix(path, size):
 # --- normalization (called from normalize.normalize for source == "claude-code") ---------------------
 
 RECORD_FIELDS = {"uuid", "parent_uuid", "session_id", "kind", "timestamp", "source", "text", "truncated_from_chars",
-                 "redactions", "slash_command", "has_image", "is_button_reply", "client_platform"}
+                 "redactions", "slash_command", "has_image", "paste_chars", "is_button_reply", "client_platform"}
 
 
 def content_basis(raw):
@@ -422,6 +445,8 @@ def normalize(package, version):
     if raw.get("projection") != PROJECTION or not isinstance(records, list):
         issues.append("unknown_projection")
         records = []
+    if raw.get("redaction_rules") != redact.RULES_VERSION:
+        issues.append("redaction_rules_changed")  # rebuild the snapshot with the current rules
     messages = package.get("messages")
     if not isinstance(messages, list):
         issues.append("invalid_messages")
@@ -460,7 +485,8 @@ def normalize(package, version):
                            "text": "" if reason == "secret_only" else record["text"], "attachments":
                            [{"content_type": "image"}] if record["has_image"] else [],
                            "metadata": {k: record[k] for k in ("kind", "slash_command", "is_button_reply",
-                                                               "client_platform", "redactions", "truncated_from_chars")},
+                                                               "client_platform", "redactions", "truncated_from_chars",
+                                                               "paste_chars")},
                            "created": moment.timestamp(), "source_content": None, "exclusion": reason,
                            "issues": local})
         issues.extend(f"{identity}:{item}" for item in local)
@@ -472,11 +498,8 @@ def normalize(package, version):
 
 
 def parse_until(value):
-    if value is None:
-        return None
-    moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    require(moment.tzinfo is not None, "--until needs an explicit timezone")
-    return moment.astimezone(timezone.utc)
+    """Same bounds as claude-code-messages: a date is an Asia/Shanghai day (exclusive end), naive times are Shanghai."""
+    return claude_code.parse_bound(value, upper=True)
 
 
 def read_catalog(account_root):
