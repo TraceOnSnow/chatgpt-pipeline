@@ -108,10 +108,10 @@ Claude Code 的会话记录（`~/.claude/projects/<项目>/<会话>.jsonl`）不
 ```
 
 - 只读项目目录顶层的 `*.jsonl`，子 Agent 记录（子目录）不读；每个文件只读到运行开始时的大小，不完整的最后一行留给下次；`--until` 丢掉之后的记录。`--session` 可只取指定会话（catalog 标 `listing_complete: false`）。
-- 本人消息：`origin.kind=human` 的 user 记录和 `humanTurn` 的 `queued_command` 中途插话，排除规则与下面的 `claude-code-messages` 相同（工具结果、任务通知、peer、压缩摘要、技能注入、中断、本地命令、Agent 启动的会话）。另外把收尾按钮回复、只剩密钥、只有斜杠命令名、只有图片的消息标为排除。`last-prompt`、`queue-operation` 等元数据里的原话副本不读。
-- 每个本人回合只带一条助手回复作上下文：下一条本人消息之前最后一条有文字的助手记录，截到 800 字并注明原长；工具调用、工具结果和思考不进正文。
+- 本人消息：`origin.kind=human` 的 user 记录和 `humanTurn` 的 `queued_command` 中途插话，排除规则与下面的 `claude-code-messages` 相同（工具结果、任务通知、peer、压缩摘要、技能注入、中断、本地命令、`!` 命令模式的输入输出、Agent 启动的会话），正文里任何位置的 `<system-reminder>` 都去掉。另外把收尾按钮回复、只剩密钥、只有斜杠命令名、只有图片的消息标为排除。`last-prompt`、`queue-operation` 等元数据里的原话副本不读。
+- 每个本人回合只带一条助手回复作上下文：下一条本人消息之前最后一条有文字的助手记录，截到 800 字并注明原长；自己开启一轮的任务通知或 peer 消息之后的助手文字不算。一轮要等下一条本人消息出现才算结束，读到末尾还没结束的一轮暂不带回复，所以重做快照只会追加、不会改动已有消息。工具调用、工具结果和思考不进正文。
 - 会话身份是记录里的 `sessionId`，消息身份是 `uuid`。resume／fork 复制到新文件的记录保留原 sessionId，只采用文件名等于该 sessionId 的那份；同一 uuid 出现在两个会话自己的文件里时归最早开始的会话。没有本人消息的会话不进 catalog。
-- 密钥：`redact.py` 在写快照前把已知供应商格式（Anthropic、OpenAI 风格、OpenRouter、Google API key／OAuth 授权码与令牌、GitHub、GitLab、AWS、Slack、Stripe、HuggingFace、npm、JWT、私钥块、URL 凭据、Bearer）、关键词赋值（password／token／api key 等）和无前缀高熵串替换为 `[REDACTED:<规则>]`，不保留原值或哈希；会话标题同样处理。normalize 再扫一遍，仍有命中就把整个会话标为 blocked，不会封进批次。
+- 密钥：`redact.py` 在写快照前把已知供应商格式（Anthropic、OpenAI 风格、OpenRouter、Google API key／OAuth 授权码与令牌、GitHub、GitLab、AWS、Slack、Stripe、HuggingFace、npm、JWT、私钥块、URL 凭据、Bearer）、关键词赋值（password／token／api key 等）和无前缀高熵串替换为 `[REDACTED:<规则>]`，不保留原值或哈希；会话标题同样处理。normalize 再扫一遍，仍有命中、或快照用的规则版本与当前不同，就把整个会话标为 blocked，不会封进批次（重建快照即可）。没有关键词的 32 位纯十六进制密钥无法与摘要区分，不处理。sessionId 来自日志内容，先校验格式再用作快照路径。
 - 快照放在本仓库 `runtime/` 下，账号键是项目目录路径的 sha256。每条记录带源文件、行号和行哈希，catalog 记录每个文件读到的字节数和前缀哈希；`claude-code-check-origin <账号目录>` 重新核对这些前缀（原文件只追加，不是 unchanged 就说明被改写或删除）。重跑快照会生成新 commit，内容未变的会话复用原对象。
 
 ### Claude Code 会话中的本人消息（只读）
