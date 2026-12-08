@@ -69,7 +69,11 @@ def _high_entropy(token):
         return False
     if not (re.search(r"[a-z]", token) and re.search(r"[A-Z]", token) and re.search(r"[0-9]", token)):
         return False
-    # snake/kebab identifiers such as Some_Long_Function_Name2 have low entropy per character.
+    # camelCase/snake identifiers (cacheCreationInputTokens2) are runs of real words: long lowercase runs.
+    # Random base62 switches case every one or two characters.
+    runs = re.findall(r"[a-z]+", token)
+    if sum(map(len, runs)) / len(runs) >= 3:
+        return False
     return entropy(token) >= HIGH_ENTROPY_BITS
 
 

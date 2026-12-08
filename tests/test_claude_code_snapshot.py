@@ -161,7 +161,7 @@ class RedactTest(unittest.TestCase):
         samples = ["用 password manager 管理", "commit 0d75988 与 sha " + "ab12" * 16,
                    "会话 00000000-0000-4000-8000-00000000000a", "路径 /home/user/projects/Some_Long_Module_Name2.py",
                    "token=get_token(config)", "sk-ant- 开头的密钥要排除", "API_KEY=${API_KEY}",
-                   "密码：\n   `sudo systemctl restart x`"]
+                   "密码：\n   `sudo systemctl restart x`", "cacheCreationEphemeral1hInputTokens: 12"]
         for sample in samples:
             with self.subTest(sample=sample):
                 self.assertEqual(redact.redact(sample), (sample, {}))
