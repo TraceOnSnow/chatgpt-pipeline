@@ -307,7 +307,8 @@ def _write_once(path, data):
 
 
 def _runtime_root(value):
-    root = Path(__file__).resolve().parents[2] / "runtime"
+    from .bulk import runtime_root
+    root = runtime_root()
     value = Path(value).resolve()
     require(value.is_relative_to(root) and value != root, "Snapshots must stay in the project runtime directory")
     return value

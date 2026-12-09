@@ -106,8 +106,14 @@ def digest(value):
     return sha(encoded(value, sort=True))
 
 
+def runtime_root():
+    """The project runtime directory, resolved: a git worktree may share the main checkout's runtime via a
+    symlink, and stored paths (batch manifests, job stores) must name the real location."""
+    return (Path(__file__).resolve().parents[2] / "runtime").resolve()
+
+
 def runtime_path(value):
-    root = Path(__file__).resolve().parents[2] / "runtime"
+    root = runtime_root()
     value = Path(value).resolve()
     require(value.is_relative_to(root) and value != root, "Bulk data must stay in project runtime")
     return value
@@ -280,7 +286,7 @@ def prepare(database, output, *, source_policy_revision=SOURCE_POLICY_REVISION):
     source_policy_prompt("", source_policy_revision)
     output = runtime_path(output)
     require(not output.exists(), "Batch already exists; resume it instead")
-    store = Path(__file__).resolve().parents[2] / "runtime" / "selection-jobs"
+    store = runtime_root() / "selection-jobs"
     store.mkdir(parents=True, exist_ok=True, mode=0o700)
     snapshots, entries, gaps = [], [], []
     # Source verification and batch preparation are offline, before any model call.
