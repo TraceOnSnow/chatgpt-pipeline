@@ -186,6 +186,16 @@ def main():
     cc_snap.add_argument("--until", help="Exclusive ISO 8601 time with offset; later records are left out")
     cc_snap.add_argument("--session", action="append", default=[],
                          help="Limit the catalog to this session id (repeatable); listing_complete becomes false")
+    cc_evidence = sub.add_parser("claude-code-library-evidence",
+                                 help="Read-only: per kept item of a batch, library writes the session already made "
+                                      "for its messages (heuristic evidence, never proof)")
+    cc_evidence.add_argument("--batch", type=Path, required=True, help="Sealed batch directory with selection.json")
+    cc_evidence.add_argument("--dir", type=Path, default=Path("/home/trace/.claude/projects/-home-trace-projects"),
+                             help="Project session directory; only its top-level *.jsonl files are read")
+    cc_evidence.add_argument("--vault", type=Path, help="Library root; its state file is read to resolve note IDs/paths")
+    cc_evidence.add_argument("--follow", type=int, default=3,
+                             help="Also count writes after this many later user messages of the same session")
+    cc_evidence.add_argument("--out", type=Path, required=True, help="New JSON file; never overwritten")
     cc_check = sub.add_parser("claude-code-check-origin",
                               help="Read-only: confirm the live logs still start with the bytes a snapshot read")
     cc_check.add_argument("account_root", type=Path)
@@ -355,6 +365,9 @@ def main():
             from .claude_code_snapshot import parse_until, snapshot
             output = snapshot(args.dir, args.out_root, until=parse_until(args.until),
                               sessions_filter=args.session or None)
+        elif args.command == "claude-code-library-evidence":
+            from .claude_code_evidence import run as library_evidence
+            output = library_evidence(args.batch, args.out, directory=args.dir, vault=args.vault, follow=args.follow)
         elif args.command == "claude-code-check-origin":
             from .claude_code_snapshot import check_origin, read_catalog
             states = check_origin(read_catalog(args.account_root))
