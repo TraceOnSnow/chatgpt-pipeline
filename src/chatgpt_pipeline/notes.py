@@ -588,6 +588,16 @@ class Workspace:
         return result["title"], content
 
 
+def same_conversation(left, right):
+    """Reused selection jobs keep the source snapshot of the batch that first sealed them.
+
+    Job identity excludes snapshot metadata, so a later batch may carry a newer source for the
+    same conversation. Content identity is enforced separately by ``bulk.verify_refs`` and the
+    excerpt checks against the candidate's own source.
+    """
+    return all(left[k] == right[k] for k in ("account_key", "conversation_id"))
+
+
 def initialize(batch_path, directory, register_only=False):
     """Import accepted selections into the workspace inbox and register the batch as processed.
 
@@ -607,7 +617,7 @@ def initialize(batch_path, directory, register_only=False):
         require(bulk.read(path / "state.json")["state"] == "complete" and
                 bulk.read(path / "result.json")["disposition"] == "keep", "Candidate is not an accepted selection")
         item = {k: candidate[k] for k in ("title", "summary", "user_message_ids", "related_message_ids")}
-        require(item in bulk.read(path / "result.json")["items"] and candidate["source"] == input_data["source"],
+        require(item in bulk.read(path / "result.json")["items"] and same_conversation(candidate["source"], input_data["source"]),
                 "Selection content/source mismatch")
         source = candidate["source"]
         require(candidate["account_key"] == source["account_key"] and candidate["conversation_id"] == source["conversation_id"],
@@ -713,7 +723,7 @@ def prepare_bundle(workspace, main_item_id, editorial):
         store = Path(loads(item["origin"])["store"])
         prepared = prepare_material(candidate, store)
         _, _, selection_input, _ = bulk.load_job(store, candidate["job_id"])
-        require(selection_input["source"] == candidate["source"], "Bundled selection source differs")
+        require(same_conversation(selection_input["source"], candidate["source"]), "Bundled selection source differs")
         source = candidate["source"]
         source_key = (source["account_key"], source["conversation_id"], source["byte_sha256"])
         if source_key not in source_indices:
