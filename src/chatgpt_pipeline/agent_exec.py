@@ -20,8 +20,8 @@ from .index import now
 from .verify import loads, require, sha
 
 EXECUTOR = re.compile(r"[A-Za-z0-9_.:/-]{1,100}")
-RECEIPT = "agent-receipt.json"
-RESPONSE = "agent-response.json"
+RECEIPT = bulk.AGENT_RECEIPT
+RESPONSE = bulk.AGENT_RESPONSE
 CONTRACT = ("Reply with exactly one JSON object and nothing else: "
             '{"disposition":"keep|review|skip","reason":"...","items":[{"title":"...","summary":"...",'
             '"user_message_ids":["m001"],"related_message_ids":[]}]}. Message IDs are the m### labels in the '
@@ -94,13 +94,14 @@ def record(output, job_id, response_path, executor, check_only=False):
                    "disposition": result["disposition"], "items": len(result["items"]), "recorded": False}
         if check_only:
             return summary
+        # Order matters for bulk.recover: the receipt is written after the result, the state last.
         bulk.atomic_bytes(directory / RESPONSE, raw)
+        bulk.save(directory / "result.json", result)
         bulk.save(directory / RECEIPT, {
             "at": now(), "executor": executor, "request_sha256": definition["request_sha256"],
             "response_sha256": sha(raw), "prompt": "request.json system and user messages, unchanged",
             "pipeline_network_requests": 0, "provider_cost_usd": None,
             "cost_note": "Agent executor; not billed per call to the selection ledger"})
-        bulk.save(directory / "result.json", result)
         bulk.save(directory / "state.json", {
             **state, "state": "complete", "disposition": result["disposition"], "executor": executor,
             "semantic_review": "agent review only; not verified external facts", "finished_at": now()})

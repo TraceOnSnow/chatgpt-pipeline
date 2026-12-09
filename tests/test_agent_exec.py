@@ -94,6 +94,38 @@ class AgentExecutorTests(unittest.TestCase):
         self.assertEqual(agent_exec.tasks(self.output, self.tasks)["tasks"], 0)
 
 
+    def test_an_interrupted_record_is_never_sent_to_the_paid_runner(self):
+        """record stopped by a crash after its receipt: the job must not look unattempted to bulk.run."""
+        real_save = bulk.save
+
+        def crash_on_state(path, value):
+            if Path(path).name == "state.json":
+                raise OSError("disk full")
+            return real_save(path, value)
+
+        with patch.object(bulk, "save", crash_on_state), self.assertRaises(OSError):
+            agent_exec.record(self.output, self.job, self.answer(), EXECUTOR)
+        # bulk.run recovers every job before it queues the still-prepared ones.
+        state = bulk.recover(self.store / self.job)
+        self.assertEqual((state["state"], state["disposition"], state["executor"]), ("complete", "keep", EXECUTOR))
+        self.assertEqual(bulk.export(self.output)["agent_executed_jobs"], 1)
+
+    def test_a_record_stopped_before_its_receipt_can_be_recorded_again_but_is_not_paid_for(self):
+        real_save = bulk.save
+
+        def crash_on_receipt(path, value):
+            if Path(path).name == agent_exec.RECEIPT:
+                raise OSError("disk full")
+            return real_save(path, value)
+
+        with patch.object(bulk, "save", crash_on_receipt), self.assertRaises(OSError):
+            agent_exec.record(self.output, self.job, self.answer(), EXECUTOR)
+        self.assertEqual(bulk.recover(self.store / self.job)["state"], "prepared")
+        self.assertTrue(bulk.agent_claimed(self.store / self.job))
+        self.assertEqual(agent_exec.tasks(self.output, self.tasks)["tasks"], 1)
+        self.assertTrue(agent_exec.record(self.output, self.job, self.answer(), EXECUTOR)["recorded"])
+
+
 class IncrementalPrepareTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
