@@ -1,0 +1,46 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # The project expects obsidian-workflow as a sibling directory
+      # (requirements-workbench.lock installs -e ../obsidian-workflow).
+      - uses: actions/checkout@v4
+        with:
+          path: chatgpt-pipeline
+      - uses: actions/checkout@v4
+        with:
+          repository: TraceOnSnow/obsidian-workflow
+          ref: main
+          path: obsidian-workflow
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install project-local .venv
+        working-directory: chatgpt-pipeline
+        run: python scripts/workbench.py setup
+      - name: Unit tests
+        working-directory: chatgpt-pipeline
+        env:
+          PYTHONPATH: src:../obsidian-workflow/src
+        run: .venv/bin/python -m unittest discover -s tests -v
+      - name: Check web app syntax
+        working-directory: chatgpt-pipeline
+        run: node --check src/chatgpt_pipeline/web/app.js
