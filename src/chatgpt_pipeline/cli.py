@@ -196,6 +196,15 @@ def main():
     cc_evidence.add_argument("--follow", type=int, default=3,
                              help="Also count writes after this many later user messages of the same session")
     cc_evidence.add_argument("--out", type=Path, required=True, help="New JSON file; never overwritten")
+    cc_apply = sub.add_parser("claude-code-apply",
+                              help="Preview (default) or apply approved rows of a batch's classify/ filing plan: "
+                                   "cover-source on covering notes, import reviewed drafts into the Inbox")
+    cc_apply.add_argument("--batch", type=Path, required=True, help="Batch directory with selection.json and classify/")
+    cc_apply.add_argument("--rows", required=True,
+                          help="Comma-separated rows the person approved: 4, p1, or a whole category a/b/c")
+    cc_apply.add_argument("--vault", type=Path, required=True, help="Initialized Markdown library root")
+    cc_apply.add_argument("--account-root", type=Path, required=True, help="Claude Code snapshot account directory")
+    cc_apply.add_argument("--apply", action="store_true", help="Write; without it nothing is changed")
     cc_check = sub.add_parser("claude-code-check-origin",
                               help="Read-only: confirm the live logs still start with the bytes a snapshot read")
     cc_check.add_argument("account_root", type=Path)
@@ -368,6 +377,11 @@ def main():
         elif args.command == "claude-code-library-evidence":
             from .claude_code_evidence import run as library_evidence
             output = library_evidence(args.batch, args.out, directory=args.dir, vault=args.vault, follow=args.follow)
+        elif args.command == "claude-code-apply":
+            from . import claude_code_apply
+            rows = claude_code_apply.load_plan(args.batch)
+            output = claude_code_apply.apply_rows(args.batch, claude_code_apply.select(rows, args.rows.split(",")),
+                                                  vault=args.vault, account_root=args.account_root, apply=args.apply)
         elif args.command == "claude-code-check-origin":
             from .claude_code_snapshot import check_origin, read_catalog
             states = check_origin(read_catalog(args.account_root))

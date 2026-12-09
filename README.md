@@ -114,6 +114,20 @@ Claude Code 的会话记录（`~/.claude/projects/<项目>/<会话>.jsonl`）不
 - 密钥：`redact.py` 在写快照前把已知供应商格式（Anthropic、OpenAI 风格、OpenRouter、Google API key／OAuth 授权码与令牌、GitHub、GitLab、AWS、Slack、Stripe、HuggingFace、npm、JWT、私钥块、URL 凭据、Bearer）、关键词赋值（password／token／api key 等）和无前缀高熵串替换为 `[REDACTED:<规则>]`，不保留原值或哈希；会话标题同样处理。normalize 再扫一遍，仍有命中、或快照用的规则版本与当前不同，就把整个会话标为 blocked，不会封进批次（重建快照即可）。没有关键词的 32 位纯十六进制密钥无法与摘要区分，不处理。sessionId 来自日志内容，先校验格式再用作快照路径。
 - 快照放在本仓库 `runtime/` 下，账号键是项目目录路径的 sha256。每条记录带源文件、行号和行哈希，catalog 记录每个文件读到的字节数和前缀哈希；`claude-code-check-origin <账号目录>` 重新核对这些前缀（原文件只追加，不是 unchanged 就说明被改写或删除）。重跑快照会生成新 commit，内容未变的会话复用原对象。
 
+筛选之后，很多保留条目在当时的会话里已经写进了库。两个命令帮助区分「只登记来源」和「起草新稿」：
+
+```sh
+# 只读：每个保留条目对应的本人消息之后，会话里做过哪些库写操作
+.venv/bin/python -m chatgpt_pipeline claude-code-library-evidence --batch runtime/batches/<batch> \
+  --vault /path/to/vault --out runtime/<dir>/library-evidence.json
+# 默认只预览；本人批准后加 --apply
+.venv/bin/python -m chatgpt_pipeline claude-code-apply --batch runtime/batches/<batch> --rows 4,7,p1 \
+  --vault /path/to/vault --account-root runtime/claude-code/<account-key> [--apply]
+```
+
+- `claude-code-library-evidence`：基于下面的库写启发式，按条目列出 `direct`（条目自己的消息之后）和 `following`（之后 `--follow` 条本人消息内，默认 3）的写操作。写操作带上工具结果里打印出的笔记 ID、Vault 路径和是否出错；给 `--vault` 时只读库的状态文件，把 ID／路径对到现有笔记。状态是 `written_direct`／`written_following`／`write_without_note`／`preview_or_failed_only`／`none`，只是线索：同一条消息后常连写多篇，`none` 也不代表库里没有。
+- `claude-code-apply`：执行批次 `classify/<行>.json` 里本人批准的行。`a` 行对每篇覆盖它的笔记做 `cover-source`（用计划里记下的笔记哈希守卫，笔记之后被改过就报错、不写）；`b`／`c` 行把审过的 `drafts/` 稿件 `import` 进收件箱，来源 ID 为 `claude-code:<会话>:<首条消息>`，来源记录由 `covered-evidence` 生成；`d` 行跳过。`--rows` 接受行号、`p1` 这样的待复核行，或整类 `a`／`b`／`c`。不带 `--apply` 时什么都不写；带上时逐步回读，并追加 `<批次>/apply-log.jsonl`。稿件含疑似密钥会被拒绝。重复执行时已登记的来源返回 `existing`，不会重复建稿。
+
 ### Claude Code 会话中的本人消息（只读）
 
 `claude-code-messages` 只读取一个项目会话目录顶层的 `*.jsonl`（子 Agent 记录在子目录，不读），抽出本人输入：`origin.kind=human` 的 user 记录，以及 `humanTurn` 的中途插话（`queued_command`）。工具结果、任务通知、peer 转述、压缩摘要、技能/宿主注入、中断提示、本地命令输出和 Agent 启动会话的说明都排除，并按原因计数。开头/结尾的 `<system-reminder>` 被剥掉，`<pasted_content>` 区段标出位置、不算本人字数（`own_chars`）。以记录 `uuid` 去重，会话归属取记录里的 `sessionId`；与上一轮收尾按钮标签完全一致的短回复标为 `is_button_reply`。
