@@ -103,3 +103,10 @@ class ApplyPlanTest(unittest.TestCase):
         report = json.loads(out.getvalue())
         self.assertFalse(report["applied"])
         self.assertEqual([s["step"] for s in report["steps"]], ["cover-source", "import"])
+
+    def test_summary_groups_rows(self):
+        text = apply_plan.render_summary(self.batch, title="t")
+        self.assertIn("共 4 条：a 1、b 0、c 2、d 1；草稿 2 篇。", text)
+        self.assertIn("| 00 |", text)
+        self.assertIn("cover-source", text)
+        self.assertLess(text.index("## a"), text.index("## c"))

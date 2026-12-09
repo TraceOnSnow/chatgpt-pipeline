@@ -146,3 +146,47 @@ def apply_rows(batch, labels, *, vault, account_root, apply=False):
     return {"applied": apply, "rows": len(labels), "steps": report,
             "errors": sum(1 for entry in report if entry["step"] == "error"),
             **({"log": str(log)} if apply else {})}
+
+
+CATEGORY_HEADINGS = {
+    "a": "a 会话里已写进库：只登记来源（cover-source）",
+    "b": "b 库里有相关笔记、但有新内容：新建收件箱稿，建议并入",
+    "c": "c 库里没有：新建收件箱稿",
+    "d": "d 对 Agent 的指令或工程过程：跳过",
+}
+
+
+def _cell(value):
+    return str(value or "").replace("|", "｜").replace("\n", " ").strip()
+
+
+def render_summary(batch, *, title=None):
+    """A readable Markdown overview of the plan: totals, then one line per row grouped by category."""
+    rows = load_plan(batch)
+    counts = {c: sum(1 for r in rows.values() if r["category"] == c) for c in CATEGORY_HEADINGS}
+    drafts = sum(1 for r in rows.values() if r.get("draft"))
+    lines = [f"# {title or Path(batch).resolve().name} 入库建议", "",
+             f"共 {len(rows)} 条：a {counts['a']}、b {counts['b']}、c {counts['c']}、d {counts['d']}；草稿 {drafts} 篇。", ""]
+    for category, heading in CATEGORY_HEADINGS.items():
+        chosen = sorted((label, row) for label, row in rows.items() if row["category"] == category)
+        if not chosen:
+            continue
+        lines += [f"## {heading}（{len(chosen)}）", "", "| 行 | 日期 | 内容 | 建议 | 目标 |", "|---|---|---|---|---|"]
+        for label, row in chosen:
+            if category == "a":
+                target = "；".join(f"《{c.get('title')}》`{c.get('id')}`" for c in row.get("covers") or [])
+                action = "cover-source"
+            elif category in ("b", "c"):
+                merge = row.get("merge_into") or {}
+                target = f"稿 `{row.get('draft')}`《{row.get('draft_title')}》"
+                if merge.get("title"):
+                    target += f"，建议并入《{merge['title']}》`{merge.get('id')}`"
+                covered = "；".join(f"《{c.get('title')}》" for c in row.get("covers") or [])
+                if covered:
+                    target += f"；已覆盖部分登记到 {covered}"
+                action = "新建收件箱稿"
+            else:
+                target, action = "", "跳过"
+            lines.append(f"| {label} | {_cell(row.get('date'))} | {_cell(row.get('one_line'))} | {action} | {_cell(target)} |")
+        lines.append("")
+    return "\n".join(lines)

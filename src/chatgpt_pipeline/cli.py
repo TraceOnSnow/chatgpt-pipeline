@@ -205,6 +205,10 @@ def main():
     cc_apply.add_argument("--vault", type=Path, required=True, help="Initialized Markdown library root")
     cc_apply.add_argument("--account-root", type=Path, required=True, help="Claude Code snapshot account directory")
     cc_apply.add_argument("--apply", action="store_true", help="Write; without it nothing is changed")
+    cc_summary = sub.add_parser("claude-code-plan-summary",
+                                help="Read-only: render a batch's classify/ filing plan as a Markdown overview")
+    cc_summary.add_argument("--batch", type=Path, required=True)
+    cc_summary.add_argument("--out", type=Path, required=True, help="New Markdown file; never overwritten")
     cc_check = sub.add_parser("claude-code-check-origin",
                               help="Read-only: confirm the live logs still start with the bytes a snapshot read")
     cc_check.add_argument("account_root", type=Path)
@@ -382,6 +386,11 @@ def main():
             rows = claude_code_apply.load_plan(args.batch)
             output = claude_code_apply.apply_rows(args.batch, claude_code_apply.select(rows, args.rows.split(",")),
                                                   vault=args.vault, account_root=args.account_root, apply=args.apply)
+        elif args.command == "claude-code-plan-summary":
+            from .claude_code import write_new
+            from .claude_code_apply import load_plan, render_summary
+            write_new(args.out, (render_summary(args.batch) + "\n").encode("utf-8"))
+            output = {"rows": len(load_plan(args.batch)), "out": str(args.out)}
         elif args.command == "claude-code-check-origin":
             from .claude_code_snapshot import check_origin, read_catalog
             states = check_origin(read_catalog(args.account_root))
