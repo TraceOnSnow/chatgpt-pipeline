@@ -84,6 +84,29 @@ class NoteTests(unittest.TestCase):
         self.assertFalse(origins[0]["items_queued"])
         self.assertEqual(origins[0]["batch"], str(self.batch))
 
+    def test_later_snapshot_batch_reusing_jobs_initializes(self):
+        # A renamed conversation is a new source snapshot, but titles do not
+        # alter job identity, so the second batch reuses the sealed jobs whose
+        # input.json still carries the first snapshot's source.
+        write_batch(self.source, package("I tried two experiments and kept the uncertainty.\n```py\nx = 1\n```",
+                                         title="Renamed"))
+        ingest(self.source.parent, self.base / "offline.sqlite3")
+        second = self.base / "runtime/batch-second"
+        bulk.prepare(self.base / "offline.sqlite3", second)
+        _, first_manifest, _ = bulk.batch(self.batch)
+        _, manifest, _ = bulk.batch(second)
+        self.assertEqual(manifest["conversations"][0]["jobs"], first_manifest["conversations"][0]["jobs"])
+        self.assertNotEqual(manifest["conversations"][0]["source"], first_manifest["conversations"][0]["source"])
+        bulk.export(second)
+        workspace = self.base / "runtime/workbench-second"
+        notes.initialize(second, workspace)
+        items = notes.Workspace(workspace).list()["items"]
+        self.assertEqual(len(items), 1)
+        candidate = json.loads(notes.Workspace(workspace).item(items[0]["id"])["candidate"])
+        self.assertEqual(candidate["source"], manifest["conversations"][0]["source"])
+        bundle = notes.prepare_bundle(notes.Workspace(workspace), items[0]["id"], {"bundle_item_ids": [items[0]["id"]]})
+        self.assertEqual(bundle["sources"], [manifest["conversations"][0]["source"]])
+
     def test_import_decisions_and_job_identity_survive_restart(self):
         self.workspace.decide(self.item, "skip")
         notes.initialize(self.batch, self.directory)
