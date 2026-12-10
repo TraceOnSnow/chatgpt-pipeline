@@ -32,6 +32,9 @@ MAX_OUTPUT = 2400
 MAX_CONVERSATIONS = 2000
 MAX_JOBS = 4000
 TERMINAL = {"complete", "validation_failed", "api_failed", "needs_reconciliation", "source_changed"}
+# Written into a job by an agent executor (agent_exec); the paid HTTP runner never sends such a job.
+AGENT_RESPONSE = "agent-response.json"
+AGENT_RECEIPT = "agent-receipt.json"
 INSTRUCTIONS = """
 本阶段只筛选材料，不写笔记。以上价值判断和来源规则适用，以下结构替代以上输出结构。
 主输入是按原顺序排列的聊天片段；[上下文] 只帮助理解，[本段] 是本次负责覆盖的正文。
@@ -465,9 +468,26 @@ def reconfigure_pending(output):
         lock_file.close()
 
 
+def agent_claimed(directory):
+    """An agent has answered this job (its record may have been interrupted)."""
+    return (directory / AGENT_RESPONSE).exists() or (directory / AGENT_RECEIPT).exists()
+
+
 def recover(directory):
     state = read(directory / "state.json")
     if state["state"] in TERMINAL:
+        return state
+    if (directory / AGENT_RECEIPT).exists():
+        # agent_exec.record saves the validated result and then the receipt; only the state was lost.
+        receipt = read(directory / AGENT_RECEIPT)
+        if (directory / "result.json").exists():
+            result = read(directory / "result.json")
+            state.update(state="complete", disposition=result["disposition"], executor=receipt["executor"],
+                         semantic_review="agent review only; not verified external facts")
+        else:
+            state.update(state="needs_reconciliation", error="Agent receipt without a saved result")
+        state["finished_at"] = now()
+        save(directory / "state.json", state)
         return state
     if (directory / "response.raw").exists():
         try:
@@ -754,9 +774,11 @@ def _run(output, manifest, store, key_file, workers, budget):
         require(len(jobs) <= manifest["max_calls"], "Call bound exceeded")
         for job_id in jobs:
             recover(store / job_id)
-        screens = deque(j for e in manifest["conversations"] for j in e["jobs"]
-                        if read(store / j / "state.json")["state"] == "prepared")
-        review_queue = deque(j for j in reviews.values() if read(store / j / "state.json")["state"] == "prepared")
+        def unclaimed(j):
+            return read(store / j / "state.json")["state"] == "prepared" and not agent_claimed(store / j)
+
+        screens = deque(j for e in manifest["conversations"] for j in e["jobs"] if unclaimed(j))
+        review_queue = deque(j for j in reviews.values() if unclaimed(j))
         completed_since_export, last_export = 0, time.monotonic()
         with ThreadPoolExecutor(max_workers=workers) as pool:
             in_flight = {}

@@ -101,6 +101,31 @@ def _new_record():
     return {"keys": set(), "ids": set(), "all_ids": set(), "snapshots": 0}
 
 
+def _manifest_lineage(batch, manifest):
+    """The batch's current manifest digest and the earlier ones ``bulk.reconfigure_pending`` replaced.
+
+    Reconfiguration swaps only unsent jobs for equivalent ones (same scope, sources and primary refs)
+    and records each old -> new digest, so a workspace that registered an earlier manifest still
+    describes the same queued messages. Any other change to the manifest is not in the chain.
+    """
+    current = bulk.digest(manifest)
+    records = []
+    if (batch / "reasoning-reconfiguration.json").exists():
+        records.append(bulk.read(batch / "reasoning-reconfiguration.json"))
+    if (batch / "reconfiguration-history").is_dir():
+        records += [bulk.read(p) for p in sorted((batch / "reconfiguration-history").glob("*.json"))]
+    successor = {r["old_manifest_sha256"]: r["new_manifest_sha256"] for r in records}
+    known = {current}
+    for start in successor:
+        seen, digest = set(), start
+        while digest in successor and digest not in seen and digest != current:
+            seen.add(digest)
+            digest = successor[digest]
+        if digest == current:
+            known.add(start)
+    return known
+
+
 def registered_baselines(workspace_state, account_key):
     """Primary messages actually queued by the sealed selection batches registered in the workspace.
 
@@ -113,7 +138,7 @@ def registered_baselines(workspace_state, account_key):
         batch = Path(origin["batch"])
         manifest = bulk.read(batch / "manifest.json")
         require(bulk.read(batch / "manifest-seal.json")["sha256"] == bulk.digest(manifest)
-                == origin.get("manifest_sha256", bulk.digest(manifest)),
+                and origin.get("manifest_sha256", bulk.digest(manifest)) in _manifest_lineage(batch, manifest),
                 "Registered batch manifest changed: " + str(batch))
         snapshots = [s for s in manifest["snapshots"] if s.get("account_key") == account_key]
         progress = batch / "progress.json"

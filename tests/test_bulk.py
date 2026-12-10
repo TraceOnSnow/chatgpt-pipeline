@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from chatgpt_pipeline import bulk
+from chatgpt_pipeline.incremental import registered_baselines
 from chatgpt_pipeline.index import ingest
 from test_ingestion import package, write_batch
 
@@ -212,6 +213,32 @@ class BulkTests(unittest.TestCase):
         self.assertEqual((self.store / old_job / "request.json").read_bytes(), old_request)
         self.assertEqual(changed["max_calls"], self.manifest["max_calls"])
         self.assertEqual(changed["conversations"][0]["source"], self.manifest["conversations"][0]["source"])
+
+    def test_a_registered_batch_still_plans_after_its_unsent_jobs_are_reconfigured(self):
+        data = bulk.read(self.directory / "input.json")
+        original_payload = bulk.payload
+
+        def legacy(stage, rendered):
+            request = original_payload(stage, rendered)
+            request["reasoning"] = {"enabled": False}
+            return request
+
+        with patch.object(bulk, "payload", side_effect=legacy):
+            old_job = bulk.ensure_job(self.store, data["source"], [], bulk.source_messages(data["source"]))
+        self.manifest["conversations"][0]["jobs"] = [old_job]
+        bulk.save(self.output / "manifest.json", self.manifest)
+        bulk.save(self.output / "manifest-seal.json", {"sha256": bulk.digest(self.manifest)})
+        # notes-init registered the batch with this manifest; then its unsent job was reconfigured.
+        account = data["source"]["account_key"]
+        workspace = {"imports": [{"batch": str(self.output), "manifest_sha256": bulk.digest(self.manifest)}]}
+        bulk.reconfigure_pending(self.output)
+        queued, _, batches = registered_baselines(workspace, account)
+        self.assertEqual(batches[0]["account_jobs"], 1)
+        self.assertTrue(queued[data["source"]["conversation_id"]])
+        # A change that no reconfiguration record explains is still refused.
+        workspace["imports"][0]["manifest_sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "manifest changed"):
+            registered_baselines(workspace, account)
 
     def test_redundant_type_metadata_recovery_preserves_raw_response_and_prior_failure(self):
         result = {"type": "json_object", **self.result("skip")}
