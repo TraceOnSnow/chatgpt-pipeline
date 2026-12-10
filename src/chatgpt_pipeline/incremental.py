@@ -614,7 +614,7 @@ def prepare_batch(account_root, output, *, workspace=None, baseline_catalogs=(),
     verified = verify(root, commit_path)
     require(verified["commit_sha256"] == result["source"]["commit_sha256"], "Commit moved between plan and prepare")
     profile = bulk.load_profile(profile_path) if profile_path else None
-    store = Path(bulk.__file__).resolve().parents[2] / "runtime" / "selection-jobs"
+    store = bulk.runtime_root() / "selection-jobs"
     store.mkdir(parents=True, exist_ok=True, mode=0o700)
     by_id = {e["id"]: e for e in verified["catalog"]["conversations"]}
     entries, gaps = [], list(result["gaps"])

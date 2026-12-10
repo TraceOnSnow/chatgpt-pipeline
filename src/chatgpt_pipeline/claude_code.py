@@ -60,6 +60,10 @@ _TOKEN_SPLIT = re.compile(r"[\s,\[\]()\"'=]+")
 _HEREDOC = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 _URL = re.compile(r"https?://\S+")
 _LINE_END = re.compile(r"\n|;|&&|\|\||(?<!\|)\|(?!\|)")
+# Vault-relative note paths printed by a write's tool result ("NN_folder/.../x.md").
+# Absolute Vault paths and "$V/..." match too; a CJK character directly before the folder does not.
+_RESULT_PATH = re.compile(r"(?<!\w)(\d\d_[^/\s\"'`]+/[^\n\"'`]*?\.md)(?!\w)")
+RESULT_SCAN_CHARS = 20000
 
 # --- Dictation candidate rule -------------------------------------------------
 # Deterministic and explainable: long own text (pastes and URLs removed,
@@ -82,6 +86,9 @@ _NON_HUMAN_PREFIXES = (
     ("<local-command-", "local_command"),
     ("<command-name>", "local_command"),
     ("[Request interrupted", "interrupt"),
+    ("<bash-stdout>", "bash_output"),
+    ("<bash-stderr>", "bash_output"),
+    ("<bash-input>", "bash_input"),
 )
 
 
@@ -362,6 +369,7 @@ def bash_library_writes(command, scripts=None):
         if path_arg:
             paths.append(next(g for g in path_arg.groups() if g is not None))
         paths += [p for p in (_vault_relative(m) for m in re.findall(r"/home/trace/projects/personal-records-vault/[^\s'\"]+", after)) if p]
+        paths += [m.group(1) for m in _RESULT_PATH.finditer(after)]  # also "$V/NN_folder/x.md"
         operation = {
             "via": "bash",
             "operation": subcommand,
@@ -406,6 +414,24 @@ def tool_library_writes(block, scripts=None):
     return []
 
 
+def _result_text(block):
+    content = block.get("content")
+    if isinstance(content, str):
+        return content
+    return "\n".join(b.get("text", "") for b in _blocks(content) if isinstance(b.get("text"), str))
+
+
+def tool_result_evidence(block):
+    """Errors, UUIDs and Vault-relative paths a write's tool result printed (scripts often print id and path)."""
+    text = _result_text(block)[:RESULT_SCAN_CHARS]
+    paths = []
+    for match in _RESULT_PATH.finditer(text):
+        path = match.group(1).strip()
+        if path not in paths:
+            paths.append(path)
+    return {"error": bool(block.get("is_error")), "ids": _ids(text)[:MAX_NOTE_IDS], "paths": paths[:MAX_NOTE_IDS]}
+
+
 def dictation_check(message):
     """Return (is_candidate, matched markers, counted chars) for one extracted message."""
     text = message["text"]
@@ -436,6 +462,7 @@ def _scan_file(path, stats, find_writes=False):
     writes = []
     last_human = None
     scripts = ScriptRegistry()
+    awaiting = {}  # tool_use_id -> writes still waiting for their tool result
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
             if not line.strip():
@@ -474,11 +501,20 @@ def _scan_file(path, stats, find_writes=False):
                         if block.get("type") != "tool_use":
                             continue
                         for operation in tool_library_writes(block, scripts):
-                            writes.append({"assistant_uuid": record.get("uuid"), "tool_use_id": block.get("id"),
-                                           "parent": record.get("parentUuid"), "file_order_human": last_human,
-                                           "timestamp": record.get("timestamp"), "operation": operation})
+                            write = {"assistant_uuid": record.get("uuid"), "tool_use_id": block.get("id"),
+                                     "parent": record.get("parentUuid"), "file_order_human": last_human,
+                                     "timestamp": record.get("timestamp"), "operation": operation}
+                            writes.append(write)
+                            if block.get("id"):
+                                awaiting.setdefault(block["id"], []).append(write)
                 continue
             if kind == "user":
+                if awaiting:
+                    for block in _blocks((record.get("message") or {}).get("content")):
+                        if block.get("type") == "tool_result" and block.get("tool_use_id") in awaiting:
+                            evidence = tool_result_evidence(block)
+                            for write in awaiting.pop(block["tool_use_id"]):
+                                write["result"] = evidence
                 reason, _ = _classify_user(record)
                 if reason:
                     index.add(record, "other")
@@ -550,7 +586,8 @@ def extract(directory, since=None, until=None, include_context=True, library_wri
             moment = _parse_time(write["timestamp"])
             writes_by_human.setdefault(owner, []).append(dict(
                 write["operation"], assistant_uuid=write["assistant_uuid"], attribution=method,
-                timestamp_utc=_utc_text(moment) if moment else None))
+                timestamp_utc=_utc_text(moment) if moment else None,
+                **({"result": write["result"]} if "result" in write else {})))
         for session_id, title in titles.items():
             titles_any[session_id] = title
             if session_id == path.stem:

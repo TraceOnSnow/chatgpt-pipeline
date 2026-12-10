@@ -1,4 +1,5 @@
 """Offline indexing and separate, explicitly bounded model experiments."""
+from collections import Counter
 import argparse
 import json
 from pathlib import Path
@@ -175,6 +176,42 @@ def main():
                              help="Add the deterministic dictation_candidate flag (rule constants in claude_code.py)")
     claude_code.add_argument("--uncovered-dictation", type=Path,
                              help="Also write a new JSON list of dictation candidates with no applied library write")
+    cc_snap = sub.add_parser("claude-code-snapshot",
+                             help="Read-only on the logs: write a verifiable, secret-redacted upload commit of the "
+                                  "user's own Claude Code messages under runtime/; no model, Vault or workbench writes")
+    cc_snap.add_argument("--dir", type=Path, default=Path("/home/trace/.claude/projects/-home-trace-projects"),
+                         help="Project session directory; only its top-level *.jsonl files are read")
+    cc_snap.add_argument("--out-root", type=Path, required=True,
+                         help="Directory under runtime/; the account directory <out-root>/<account key> is created")
+    cc_snap.add_argument("--until", help="Exclusive ISO 8601 time with offset; later records are left out")
+    cc_snap.add_argument("--session", action="append", default=[],
+                         help="Limit the catalog to this session id (repeatable); listing_complete becomes false")
+    cc_evidence = sub.add_parser("claude-code-library-evidence",
+                                 help="Read-only: per kept item of a batch, library writes the session already made "
+                                      "for its messages (heuristic evidence, never proof)")
+    cc_evidence.add_argument("--batch", type=Path, required=True, help="Sealed batch directory with selection.json")
+    cc_evidence.add_argument("--dir", type=Path, default=Path("/home/trace/.claude/projects/-home-trace-projects"),
+                             help="Project session directory; only its top-level *.jsonl files are read")
+    cc_evidence.add_argument("--vault", type=Path, help="Library root; its state file is read to resolve note IDs/paths")
+    cc_evidence.add_argument("--follow", type=int, default=3,
+                             help="Also count writes after this many later user messages of the same session")
+    cc_evidence.add_argument("--out", type=Path, required=True, help="New JSON file; never overwritten")
+    cc_apply = sub.add_parser("claude-code-apply",
+                              help="Preview (default) or apply approved rows of a batch's classify/ filing plan: "
+                                   "cover-source on covering notes, import reviewed drafts into the Inbox")
+    cc_apply.add_argument("--batch", type=Path, required=True, help="Batch directory with selection.json and classify/")
+    cc_apply.add_argument("--rows", required=True,
+                          help="Comma-separated rows the person approved: 4, p1, or a whole category a/b/c")
+    cc_apply.add_argument("--vault", type=Path, required=True, help="Initialized Markdown library root")
+    cc_apply.add_argument("--account-root", type=Path, required=True, help="Claude Code snapshot account directory")
+    cc_apply.add_argument("--apply", action="store_true", help="Write; without it nothing is changed")
+    cc_summary = sub.add_parser("claude-code-plan-summary",
+                                help="Read-only: render a batch's classify/ filing plan as a Markdown overview")
+    cc_summary.add_argument("--batch", type=Path, required=True)
+    cc_summary.add_argument("--out", type=Path, required=True, help="New Markdown file; never overwritten")
+    cc_check = sub.add_parser("claude-code-check-origin",
+                              help="Read-only: confirm the live logs still start with the bytes a snapshot read")
+    cc_check.add_argument("account_root", type=Path)
     args = parser.parse_args()
     if args.command == "paths":
         root = args.data_root.expanduser().resolve()
@@ -337,6 +374,28 @@ def main():
             output = extract_claude_code(args.dir, args.out, args.format, args.since, args.until,
                                          args.segments, not args.no_context, args.library_writes,
                                          args.dictation, args.uncovered_dictation)
+        elif args.command == "claude-code-snapshot":
+            from .claude_code_snapshot import parse_until, snapshot
+            output = snapshot(args.dir, args.out_root, until=parse_until(args.until),
+                              sessions_filter=args.session or None)
+        elif args.command == "claude-code-library-evidence":
+            from .claude_code_evidence import run as library_evidence
+            output = library_evidence(args.batch, args.out, directory=args.dir, vault=args.vault, follow=args.follow)
+        elif args.command == "claude-code-apply":
+            from . import claude_code_apply
+            rows = claude_code_apply.load_plan(args.batch)
+            output = claude_code_apply.apply_rows(args.batch, claude_code_apply.select(rows, args.rows.split(",")),
+                                                  vault=args.vault, account_root=args.account_root, apply=args.apply)
+        elif args.command == "claude-code-plan-summary":
+            from .claude_code import write_new
+            from .claude_code_apply import load_plan, render_summary
+            write_new(args.out, (render_summary(args.batch) + "\n").encode("utf-8"))
+            output = {"rows": len(load_plan(args.batch)), "out": str(args.out)}
+        elif args.command == "claude-code-check-origin":
+            from .claude_code_snapshot import check_origin, read_catalog
+            states = check_origin(read_catalog(args.account_root))
+            output = {"files": len(states), "states": dict(Counter(s["state"] for s in states)),
+                      "not_unchanged": [s for s in states if s["state"] != "unchanged"]}
         elif args.command == "workbench-serve":
             from .workbench import serve
             serve(args.workspace, args.port, args.key_file, args.call, args.vault, not args.no_resume)

@@ -95,6 +95,39 @@ setup 只创建项目内 `.venv` 并安装锁定依赖，不创建材料工作�
 
 [示例 profile](profiles/example.json) 是通用合成配置，只含筛选和复核提示；可以复制修改后用于新批次。prepare 离线冻结实际提示与 SHA，不会改写旧批次。可用 `--index runtime/index.sqlite3` 对照已有索引：只跳过同账号、同会话、同正文指纹的材料，不猜测不同账号的关联。附件和未知结构记录为缺口，有文字不表示理解了图片或音频。
 
+### Claude Code 来源
+
+Claude Code 的会话记录（`~/.claude/projects/<项目>/<会话>.jsonl`）不是上传 commit，也一直在追加，所以先用 `claude-code-snapshot` 转成同构的只读快照，再走与 claude.ai 相同的 verify → normalize → `incremental-plan`／`incremental-prepare` → 筛选流程：
+
+```sh
+.venv/bin/python -m chatgpt_pipeline claude-code-snapshot \
+  --dir /absolute/path/to/.claude/projects/<project> \
+  --out-root runtime/claude-code --until 2026-01-31T00:00:00+08:00
+.venv/bin/python -m chatgpt_pipeline incremental-plan runtime/claude-code/<account-key> --new-source \
+  --workspace runtime/workbench --profile profiles/personal-memory-v1.json --out runtime/claude-code-example/plan.json
+```
+
+- 只读项目目录顶层的 `*.jsonl`，子 Agent 记录（子目录）不读；每个文件只读到运行开始时的大小，不完整的最后一行留给下次；`--until` 丢掉之后的记录。`--session` 可只取指定会话（catalog 标 `listing_complete: false`）。
+- 本人消息：`origin.kind=human` 的 user 记录和 `humanTurn` 的 `queued_command` 中途插话，排除规则与下面的 `claude-code-messages` 相同（工具结果、任务通知、peer、压缩摘要、技能注入、中断、本地命令、`!` 命令模式的输入输出、Agent 启动的会话），正文里任何位置的 `<system-reminder>` 都去掉。另外把收尾按钮回复、只剩密钥、只有斜杠命令名、只有图片的消息标为排除。`last-prompt`、`queue-operation` 等元数据里的原话副本不读。
+- 每个本人回合只带一条助手回复作上下文：下一条本人消息之前最后一条有文字的助手记录，截到 800 字并注明原长；自己开启一轮的任务通知或 peer 消息之后的助手文字不算。一轮要等下一条本人消息出现才算结束，读到末尾还没结束的一轮暂不带回复，所以重做快照只会追加、不会改动已有消息。工具调用、工具结果和思考不进正文。
+- 会话身份是记录里的 `sessionId`，消息身份是 `uuid`。resume／fork 复制到新文件的记录保留原 sessionId，只采用文件名等于该 sessionId 的那份；同一 uuid 出现在两个会话自己的文件里时归最早开始的会话。没有本人消息的会话不进 catalog。
+- 密钥：`redact.py` 在写快照前把已知供应商格式（Anthropic、OpenAI 风格、OpenRouter、Google API key／OAuth 授权码与令牌、GitHub、GitLab、AWS、Slack、Stripe、HuggingFace、npm、JWT、私钥块、URL 凭据、Bearer）、关键词赋值（password／token／api key 等）和无前缀高熵串替换为 `[REDACTED:<规则>]`，不保留原值或哈希；会话标题同样处理。normalize 再扫一遍，仍有命中、或快照用的规则版本与当前不同，就把整个会话标为 blocked，不会封进批次（重建快照即可）。没有关键词的 32 位纯十六进制密钥无法与摘要区分，不处理。sessionId 来自日志内容，先校验格式再用作快照路径。
+- 快照放在本仓库 `runtime/` 下，账号键是项目目录路径的 sha256。每条记录带源文件、行号和行哈希，catalog 记录每个文件读到的字节数和前缀哈希；`claude-code-check-origin <账号目录>` 重新核对这些前缀（原文件只追加，不是 unchanged 就说明被改写或删除）。重跑快照会生成新 commit，内容未变的会话复用原对象。
+
+筛选之后，很多保留条目在当时的会话里已经写进了库。两个命令帮助区分「只登记来源」和「起草新稿」：
+
+```sh
+# 只读：每个保留条目对应的本人消息之后，会话里做过哪些库写操作
+.venv/bin/python -m chatgpt_pipeline claude-code-library-evidence --batch runtime/batches/<batch> \
+  --vault /path/to/vault --out runtime/<dir>/library-evidence.json
+# 默认只预览；本人批准后加 --apply
+.venv/bin/python -m chatgpt_pipeline claude-code-apply --batch runtime/batches/<batch> --rows 4,7,p1 \
+  --vault /path/to/vault --account-root runtime/claude-code/<account-key> [--apply]
+```
+
+- `claude-code-library-evidence`：基于下面的库写启发式，按条目列出 `direct`（条目自己的消息之后）和 `following`（之后 `--follow` 条本人消息内，默认 3）的写操作。写操作带上工具结果里打印出的笔记 ID、Vault 路径和是否出错；给 `--vault` 时只读库的状态文件，把 ID／路径对到现有笔记。状态是 `written_direct`／`written_following`／`write_without_note`／`preview_or_failed_only`／`none`，只是线索：同一条消息后常连写多篇，`none` 也不代表库里没有。
+- `claude-code-apply`：执行批次 `classify/<行>.json` 里本人批准的行。`a` 行对每篇覆盖它的笔记做 `cover-source`（用计划里记下的笔记哈希守卫，笔记之后被改过就报错、不写）；`b`／`c` 行把审过的 `drafts/` 稿件 `import` 进收件箱，来源 ID 为 `claude-code:<会话>:<首条消息>`，来源记录由 `covered-evidence` 生成；`d` 行跳过。`--rows` 接受行号、`p1` 这样的待复核行，或整类 `a`／`b`／`c`。不带 `--apply` 时什么都不写；带上时逐步回读，并追加 `<批次>/apply-log.jsonl`。稿件含疑似密钥会被拒绝。重复执行时已登记的来源返回 `existing`，不会重复建稿。
+
 ### Claude Code 会话中的本人消息（只读）
 
 `claude-code-messages` 只读取一个项目会话目录顶层的 `*.jsonl`（子 Agent 记录在子目录，不读），抽出本人输入：`origin.kind=human` 的 user 记录，以及 `humanTurn` 的中途插话（`queued_command`）。工具结果、任务通知、peer 转述、压缩摘要、技能/宿主注入、中断提示、本地命令输出和 Agent 启动会话的说明都排除，并按原因计数。开头/结尾的 `<system-reminder>` 被剥掉，`<pasted_content>` 区段标出位置、不算本人字数（`own_chars`）。以记录 `uuid` 去重，会话归属取记录里的 `sessionId`；与上一轮收尾按钮标签完全一致的短回复标为 `is_button_reply`。
@@ -111,7 +144,7 @@ setup 只创建项目内 `.venv` 并安装锁定依赖，不创建材料工作�
 
 查重辅助（都是启发式，字段名带 `heuristic`）：
 
-- `--library-writes`：每条本人消息加 `library_writes_heuristic`，即从这条消息到下一条本人消息之前，助手的库写调用。先沿 parentUuid 链归属；链在压缩处断开时，按文件顺序归属。识别的调用有四类：Bash 里的 `markdown-library` create/replace/edit/import/organize/move/merge/publish-article/cover-source（含变量、shell 函数和 Python 列表包装，以及之后再运行的这类辅助脚本）；库 MCP 的 create/replace/edit/merge/move/organize；对 Vault 路径的 Edit/Write。默认只预览的子命令，没带 `--apply` 时记为 `applied: false`。子 Agent 记录和直接改文件的脚本看不到，所以“没有写操作”不能证明内容没进库。
+- `--library-writes`：每条本人消息加 `library_writes_heuristic`，即从这条消息到下一条本人消息之前，助手的库写调用。先沿 parentUuid 链归属；链在压缩处断开时，按文件顺序归属。识别的调用有四类：Bash 里的 `markdown-library` create/replace/edit/import/organize/move/merge/publish-article/cover-source（含变量、shell 函数和 Python 列表包装，以及之后再运行的这类辅助脚本）；库 MCP 的 create/replace/edit/merge/move/organize；对 Vault 路径的 Edit/Write。默认只预览的子命令，没带 `--apply` 时记为 `applied: false`。命令里的笔记 ID 和 Vault 路径（含 `$V/NN_目录/x.md` 写法）记入 `note_ids`／`vault_paths`；对应的工具结果另记在 `result`（是否出错、打印出的 UUID 和 Vault 相对路径）。子 Agent 记录和直接改文件的脚本看不到，所以“没有写操作”不能证明内容没进库。
 - `--dictation`：加确定性的 `dictation_candidate`。去掉粘贴和链接后，本人原话不少于 60 字（不计空白）；不是按钮回复，也不是斜杠命令；含经历/感想特征词或保存意图词。规则常量在 `claude_code.py` 的 `DICTATION_*`。
 - `--uncovered-dictation FILE`：另写一个 JSON，列出没有 applied 库写的口述候选，按（会话，上海日期）分组。每条只有 uuid、日期、字数和前 80 字，放私密目录。
 
