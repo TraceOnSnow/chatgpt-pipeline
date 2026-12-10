@@ -217,6 +217,11 @@ class WorkbenchLauncherSmokeTests(unittest.TestCase):
         # The real CLI enforces project/runtime. Keep only this tiny synthetic
         # fixture there, and remove it completely after its bounded child exits.
         runtime = operations.PROJECT / 'runtime'
+        # Source verification and the launcher both refuse symlinked paths, so
+        # a checkout whose runtime/ is a symlink (e.g. a git worktree sharing
+        # the main runtime) cannot host this fixture at all.
+        if any(part.is_symlink() for part in (runtime, *runtime.parents)):
+            self.skipTest('runtime/ is a symlink; the launcher refuses symlinked workspaces')
         runtime.mkdir(exist_ok=True)
         original = fixtures.tempfile.TemporaryDirectory
         with patch.object(fixtures.tempfile, 'TemporaryDirectory', side_effect=lambda: original(prefix='launcher-fixture-', dir=runtime)):
